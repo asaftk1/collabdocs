@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CollabDocs</title>
+  <style>
+    body { font-family: sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    form { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
+    input { flex: 1; padding: 0.4rem; }
+    ul { list-style: none; padding: 0; }
+    li { padding: 0.4rem 0; border-bottom: 1px solid #ddd; }
+    small { color: #777; margin-left: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>CollabDocs</h1>
+  <form id="createForm">
+    <input id="title" placeholder="New document title" required>
+    <button type="submit">Create</button>
+  </form>
+  <ul id="docList"></ul>
+
+  <script>
+    const docList = document.getElementById('docList');
+
+    async function loadDocs() {
+      const res = await fetch('/api/docs');
+      const docs = await res.json();
+      docList.innerHTML = '';
+      if (docs.length === 0) {
+        docList.innerHTML = '<li>No documents yet.</li>';
+        return;
+      }
+      for (const doc of docs) {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = '/doc.html?id=' + doc.id;
+        a.textContent = doc.title;
+        const small = document.createElement('small');
+        small.textContent = new Date(doc.updatedAt).toLocaleString();
+        li.append(a, small);
+        docList.appendChild(li);
+      }
+    }
+
+    document.getElementById('createForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = document.getElementById('title').value;
+      const res = await fetch('/api/docs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title })
+      });
+      if (!res.ok) {
+        alert((await res.json()).error);
+        return;
+      }
+      const doc = await res.json();
+      location.href = '/doc.html?id=' + doc.id;
+    });
+
+    loadDocs();
+  </script>
+</body>
+</html>
