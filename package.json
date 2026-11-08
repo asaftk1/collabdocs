@@ -4,9 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "node server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "test:api": "node --test \"tests/api/*.test.js\"",
+    "test": "node tests/run.js",
+    "test:stack": "node --test --test-concurrency=1 \"tests/stack/*.test.js\""
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "pg": "^8.23.1"
   }
 }

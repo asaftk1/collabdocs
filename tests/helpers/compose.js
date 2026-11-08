@@ -1,0 +1,76 @@
+const { execFile } = require('node:child_process');
+const path = require('node:path');
+
+const projectDir = path.join(__dirname, '..', '..');
+
+// Isolated test stack by default, so a developer's running stack and its volume are never touched.
+const env = {
+  ...process.env,
+  COMPOSE_PROJECT_NAME: process.env.COMPOSE_PROJECT_NAME || 'collabdocs-test',
+  HTTP_PORT: process.env.HTTP_PORT || '3180',
+  POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw'
+};
+
+const baseUrl = 'http://localhost:' + env.HTTP_PORT;
+
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      { cwd: options.cwd || projectDir, env: options.env || env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: options.timeout || 600000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.message += '\n' + stdout + '\n' + stderr;
+          return reject(err);
+        }
+        resolve({ stdout, stderr });
+      }
+    );
+  });
+}
+
+function compose(args, options) {
+  return run('docker', ['compose', ...args], options);
+}
+
+const up = () => compose(['up', '-d', '--build', '--wait']);
+
+// Every failover test starts from a freshly created stack, so nginx has no failure state
+// left over from an earlier test and each test is independent.
+async function freshStack() {
+  await compose(['down']);
+  await up();
+}
+
+async function inspect(service, format) {
+  const { stdout } = await compose(['ps', '-a', '-q', service]);
+  const id = stdout.trim().split('\n')[0];
+  const out = await run('docker', ['inspect', '-f', format, id]);
+  return out.stdout.trim();
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check, timeoutMs, intervalMs = 250) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await check()) {
+      return Date.now() - start;
+    }
+    await sleep(intervalMs);
+  }
+  return null;
+}
+
+async function status(url, options) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000), ...options });
+    await res.arrayBuffer();
+    return res.status;
+  } catch (err) {
+    return 0;
+  }
+}
+
+module.exports = { compose, run, up, freshStack, inspect, sleep, waitFor, status, env, baseUrl, projectDir };

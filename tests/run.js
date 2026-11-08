@@ -1,0 +1,31 @@
+// `npm test`: brings up an isolated stack, runs the api tests against it through nginx, then the stack tests.
+const { spawn } = require('node:child_process');
+const { compose, env, baseUrl } = require('./helpers/compose');
+
+function node(args, extraEnv) {
+  return new Promise((resolve) => {
+    const child = spawn('node', args, { stdio: 'inherit', env: { ...env, ...extraEnv } });
+    child.on('exit', (code) => resolve(code));
+  });
+}
+
+async function main() {
+  let code = 1;
+  try {
+    await compose(['up', '-d', '--build', '--wait']);
+    const apiCode = await node(['--test', 'tests/api/*.test.js'], {
+      API_BASE: baseUrl,
+      API_URLS: baseUrl + '/_replica/app1,' + baseUrl + '/_replica/app2'
+    });
+    const stackCode = await node(['--test', '--test-concurrency=1', 'tests/stack/*.test.js'], {});
+    code = apiCode || stackCode;
+  } finally {
+    await compose(['down', '-v', '--remove-orphans']).catch((err) => console.error(err.message));
+  }
+  process.exit(code);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
