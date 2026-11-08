@@ -7,52 +7,259 @@
   <style>
     body { font-family: sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
     textarea { width: 100%; height: 70vh; padding: 0.5rem; font-size: 1rem; box-sizing: border-box; }
+    .banner { border: 1px solid #c9a227; background: #fff7d6; padding: 0.6rem 0.8rem; margin: 0 0 0.8rem; }
+    .banner.conflict { border-color: #b3261e; background: #fde7e5; }
+    .banner button { margin: 0.4rem 0.5rem 0 0; font-size: 0.95rem; }
   </style>
 </head>
 <body>
   <p><a href="/">&larr; All documents</a></p>
   <h1 id="title">Loading...</h1>
+  <div id="banners"></div>
   <textarea id="content" disabled></textarea>
 
   <script>
     const id = new URLSearchParams(location.search).get('id');
     const titleEl = document.getElementById('title');
     const contentEl = document.getElementById('content');
-    let saveTimer = null;
-    let dirty = false;
+    const bannersEl = document.getElementById('banners');
+    // Each tab has its own id and its own draft entry, so a tab only ever writes, overwrites or clears a draft
+    // that it wrote itself (a second tab can never erase this tab's unsent text).
+    const tabId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now();
+    const draftPrefix = 'collabdocs:draft:' + id + ':';
+    const draftKey = draftPrefix + tabId;
 
-    function save(keepalive) {
+    let version = null;          // version of the document as last seen on the server
+    let lastSavedContent = '';   // content the server has for that version
+    let saveTimer = null;
+    let inFlight = false;        // at most one PUT in flight per tab
+    let savePending = false;     // a save was requested while a PUT was in flight
+    let conflict = false;        // a 409 was received: autosave is stopped
+    let leaving = false;         // the user chose "Reload (discard mine)"
+    const banners = {};
+
+    // ----- draft backup in localStorage (every access is guarded: the page works without storage) -----
+    // All drafts stored for this document, by any tab: [{ key, content, baseVersion, savedAt, tabId }].
+    function allDrafts() {
+      const found = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith(draftPrefix)) {
+            try {
+              found.push({ key, ...JSON.parse(localStorage.getItem(key)) });
+            } catch (err) {
+              found.push({ key }); // unreadable entry: it is cleaned up on the next page load
+            }
+          }
+        }
+      } catch (err) {
+        // no storage
+      }
+      return found;
+    }
+
+    function writeDraft(content) {
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({
+          content, baseVersion: version, savedAt: new Date().toISOString(), tabId
+        }));
+      } catch (err) {
+        // no storage: no draft backup
+      }
+    }
+
+    function removeKey(key) {
+      try {
+        localStorage.removeItem(key);
+      } catch (err) {
+        // ignore
+      }
+    }
+
+    function clearOwnDraft() {
+      removeKey(draftKey);
+    }
+
+    // ----- banners -----
+    function removeBanner(kind) {
+      if (banners[kind]) {
+        banners[kind].remove();
+        delete banners[kind];
+      }
+    }
+
+    function showBanner(kind, message, buttons) {
+      removeBanner(kind);
+      const box = document.createElement('div');
+      box.className = 'banner ' + kind;
+      box.setAttribute('role', 'alert');
+      const text = document.createElement('div');
+      text.textContent = message;
+      box.appendChild(text);
+      buttons.forEach(([label, handler]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', () => handler(button));
+        box.appendChild(button);
+      });
+      bannersEl.appendChild(box);
+      banners[kind] = box;
+    }
+
+    // ----- saving -----
+    function dirty() {
+      return contentEl.value !== lastSavedContent;
+    }
+
+    function scheduleSave() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => save(false), 1000);
+    }
+
+    function showConflict() {
+      conflict = true;
       clearTimeout(saveTimer);
       saveTimer = null;
-      dirty = false;
-      // Phase 0: failures are only reported, never retried.
-      return fetch('/api/docs/' + id, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: contentEl.value }),
-        keepalive: !!keepalive
-      }).then((res) => {
-        if (!res.ok) alert('Save failed (' + res.status + ')');
-      }).catch((err) => {
+      showBanner(
+        'conflict',
+        'This document was changed by someone else. Your text is not saved.',
+        [['Copy my text', copyText], ['Reload (discard mine)', reloadDiscardingMine]]
+      );
+    }
+
+    async function save(keepalive) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      if (conflict || version === null) {
+        return;
+      }
+      if (inFlight && !keepalive) {
+        savePending = true; // the next save waits for the response, then uses the new version
+        return;
+      }
+      const content = contentEl.value;
+      if (content === lastSavedContent) {
+        return;
+      }
+      writeDraft(content);
+      inFlight = true;
+      savePending = false;
+      try {
+        const res = await fetch('/api/docs/' + id, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content, version }),
+          keepalive: !!keepalive
+        });
+        inFlight = false;
+        if (res.ok) {
+          const doc = await res.json();
+          version = doc.version;
+          lastSavedContent = content;
+          clearOwnDraft();
+          if (savePending && dirty()) {
+            await save(false);
+          }
+        } else if (res.status === 409) {
+          showConflict();
+        } else {
+          // Phase 0 behavior for other failures: report, no retry. The draft stays.
+          alert('Save failed (' + res.status + ')');
+        }
+      } catch (err) {
+        inFlight = false;
         console.error(err);
         alert('Save failed');
+      }
+    }
+
+    async function copyText() {
+      const text = contentEl.value;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (err) {
+        contentEl.select();
+        document.execCommand('copy');
+      }
+    }
+
+    function reloadDiscardingMine() {
+      clearOwnDraft();
+      leaving = true; // no "leave site?" prompt for this deliberate reload
+      location.reload();
+    }
+
+    // ----- draft offered on page load -----
+    function offerDraft(doc) {
+      const differing = [];
+      allDrafts().forEach((d) => {
+        if (typeof d.content !== 'string' || d.content === doc.content) {
+          removeKey(d.key); // unreadable, or already saved on the server: nothing to offer
+        } else {
+          differing.push(d);
+        }
       });
+      if (differing.length === 0) {
+        return;
+      }
+      differing.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+      const draft = differing[0]; // the newest one is offered
+      const changed = draft.baseVersion !== doc.version;
+      showBanner(
+        'draft',
+        'An unsaved draft from an earlier visit was found.' +
+          (changed ? ' The document has changed since that draft was written.' : ''),
+        [
+          ['Restore my unsaved draft', () => {
+            contentEl.value = draft.content;
+            writeDraft(draft.content); // kept under this tab's own entry until it is saved
+            differing.forEach((d) => removeKey(d.key));
+            removeBanner('draft');
+            scheduleSave(); // an ordinary save: it uses the current server version
+          }],
+          ['Discard draft', () => {
+            differing.forEach((d) => removeKey(d.key));
+            removeBanner('draft');
+          }]
+        ]
+      );
     }
 
     contentEl.addEventListener('input', () => {
-      dirty = true;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => save(false), 1000);
+      if (!conflict) {
+        scheduleSave();
+      }
     });
 
-    window.addEventListener('beforeunload', () => {
-      if (dirty) save(true);
+    window.addEventListener('beforeunload', (event) => {
+      if (leaving) {
+        return;
+      }
+      if (dirty() || conflict) {
+        if (!conflict) {
+          save(true); // best effort; the answer cannot be seen, the draft covers a failure
+        }
+        event.preventDefault();
+        event.returnValue = '';
+      }
     });
 
     (async () => {
-      const res = await fetch('/api/docs/' + id);
-      if (!res.ok) {
+      let res;
+      try {
+        res = await fetch('/api/docs/' + id);
+      } catch (err) {
+        titleEl.textContent = 'Could not load document';
+        return;
+      }
+      if (res.status === 404 || res.status === 400) {
         titleEl.textContent = 'Document not found';
+        return;
+      }
+      if (!res.ok) {
+        titleEl.textContent = 'Could not load document (' + res.status + ')';
         return;
       }
       const doc = await res.json();
@@ -60,6 +267,9 @@
       document.title = doc.title + ' - CollabDocs';
       contentEl.value = doc.content;
       contentEl.disabled = false;
+      version = doc.version;
+      lastSavedContent = doc.content;
+      offerDraft(doc);
     })();
   </script>
 </body>
