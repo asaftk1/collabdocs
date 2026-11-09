@@ -61,7 +61,7 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - One sub-phase at a time; do not start the next until approved.
 - Every report starts with a separate section "Decisions that need your approval".
 - When asked to change the decision log, output the ENTIRE file.
-- Talk to the architect in Hebrew; keep code, comments, file names and project documents in English. Never put Hebrew in code or code comments.
+- Language is English everywhere: chat with the architect, code, code comments, file names and project documents. Never put Hebrew in code or code comments.
 - Every coding exercise gets a test; every acceptance criterion needs an automated test.
 - Separate "proven by a test" from "assumed".
 - "Constraints: do not yet" items belong to later phases and must not be built in Phase 1: storage abstraction, auth, WebSockets, business-rule extraction, use cases/DTOs, Sentry/Datadog.
