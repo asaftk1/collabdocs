@@ -7,22 +7,30 @@ A collaborative document editor, built in phases. This README covers the Phase 1
 - Docker with the Docker Compose plugin (v2 or later)
 - git
 
+Tested on Linux with Docker Engine and Compose v2 (v5.7 here). macOS and Windows/WSL are not tested; the `id -u` / `id -g` step and the `./backups` bind-mount ownership assume Linux.
+
 ## Deploy
 
 <!-- deploy:start -->
 ```bash
-git clone --branch CollabDoc <repo-url> collabdocs-repo
+# Replace <REPO_URL> and <BRANCH> (the branch you were given; CollabDoc today).
+git clone --branch <BRANCH> <REPO_URL> collabdocs-repo
 cd collabdocs-repo/projects/CollabDocs
 cp .env.example .env
 printf 'BACKUP_UID=%s\nBACKUP_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
 mkdir -p backups
+# Now edit .env and set POSTGRES_PASSWORD (letters and digits only). Compose refuses to start while it is empty.
 docker compose up -d --build --wait
 ```
 <!-- deploy:end -->
 
 Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`).
 
-Before the first start, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only). The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, the schema step, both app replicas and nginx are healthy.
+Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only); `.env.example` leaves it empty on purpose, and `docker compose up` stops with "set POSTGRES_PASSWORD in .env" until you do. If you paste the whole block at once, it stops at that point: edit `.env`, then run the last command again.
+
+**Another stack on the same machine.** The stack is named after the directory it runs from (`collabdocs`) and listens on `HTTP_PORT` (default 3000). If another CollabDocs stack runs on this machine, starting this one would recreate its containers and fail on the port. Before the first start, set a distinct `COMPOSE_PROJECT_NAME` and `HTTP_PORT` in `.env`.
+
+The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, the schema step, both app replicas and nginx are healthy.
 
 ## Operate
 

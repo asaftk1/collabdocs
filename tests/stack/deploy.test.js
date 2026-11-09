@@ -40,10 +40,13 @@ test('README deploy procedure works on a clean machine in under 10 minutes', { t
         filter: (src) => !['node_modules', 'data', '.env', 'backups', '.git'].includes(path.basename(src))
       });
     } else {
-      lines = lines.map((l) =>
-        l.startsWith('git clone') ? l.replace('<repo-url>', top).replace(/--branch \S+/, '--branch ' + branch) : l
-      );
+      lines = lines.map((l) => (l.startsWith('git clone') ? l.replace('<REPO_URL>', top).replace('<BRANCH>', branch) : l));
     }
+    // The README tells the operator to set POSTGRES_PASSWORD (empty in .env.example) before the start
+    // command; the test plays that step by editing .env right after it is created.
+    lines = lines.flatMap((l) =>
+      l.startsWith('cp .env.example .env') ? [l, "sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=deploytestpw/' .env"] : [l]
+    );
     await run('bash', ['-e', '-c', lines.join('\n')], { cwd: tmp, env });
     const elapsed = Date.now() - started;
     console.log('deploy (' + source + ') took ' + Math.round(elapsed / 1000) + ' s');
