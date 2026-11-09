@@ -45,7 +45,7 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 | 2 State survives recreation | done | `stack/persistence.test.js` passes (db-recreate case run repeatedly). |
 | 3 Concurrent saves | done | `api/concurrency.test.js` (50 rounds, one PUT per replica path) passes. |
 | 4 Health + storage-loss detection | done | `stack/health.test.js` and `api/observability.test.js` pass (503 about 2.0 s against a 3 s limit). |
-| 5 Load test | **not built** | `tests/load/load.test.js` does not exist yet (1f). |
+| 5 Load test | **built, passing, not committed** | `tests/load/load.test.js`: 100 writes/s asserted (passes); 400 writes/s report-only (not enforced). Same-machine generator, bypasses nginx balancing. See `phase1-summary.md`. |
 | 6 Suite runs from clean checkout | **built, passing, not committed** | `stack/clean-checkout.test.js` passes (23 s, 38/38 in the clone). Mutation-checked; the mutant's failure message was not verified. It tests the committed state only and runs the API tests, not the stack tests. |
 
 ## 4. Known gaps and unverified items
@@ -55,7 +55,7 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - macOS and Windows/WSL are untested; the README states Linux only (`id -u` / `id -g` and bind-mount ownership assume Linux).
 - The README fixes (a-d) and the deploy test changes were verified by the working-tree runs above, not on a second clean machine. The (b) refusal was observed on a whole-block paste: the README deploy block (with the two placeholders replaced, in a clean shell with no `POSTGRES_PASSWORD` set, on a clone of a scratch copy that held the new files) ran every line up to the last, where `docker compose up -d --build --wait` stopped with exit 1 and six lines of the form `error while interpolating services.app1.environment.DATABASE_URL: required variable POSTGRES_PASSWORD is missing a value: set POSTGRES_PASSWORD in .env` (for app1, app2, backup, db, schema and x-app); no container, volume or network was created. After setting the password in `.env`, running only the last line returned 0 in 16 s with all services healthy and `/healthz` 200 on both replicas. One run, on this machine.
 - Storage-loss detection margin is small: about 2.0 s against the 3 s limit.
-- The `/metrics` p95 value was not checked against known latencies (only that it moves).
+- The `/metrics` p95 was compared to the client's p95 in the load test (server value 2.3-4.4 ms lower, in the expected direction), but it was NOT checked against injected known latencies.
 - The `X-Probe` header lets any client hide a request from the log and metrics.
 - Browsers limit keepalive requests to about 64 KB and Express's JSON limit is 100 KB; the sizing assumption was 20 KB documents. Larger documents were not tested.
 - NFR4 (10x headroom) is argued from the log's math, not asserted by a test.
@@ -66,8 +66,8 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - No alerting beyond Docker health status: a failed or stale backup is visible only in `docker compose ps` and the logs.
 
 ## 5. What remains
-- **1f-1:** done in the working tree, waiting for the architect's go to stage (`git add -f`, explicit paths) and commit: README, `.env.example`, `tests/stack/deploy.test.js`, `tests/stack/clean-checkout.test.js`, and this file. After the commit, a full `npm test` with the default `DEPLOY_SOURCE=clone` should be re-run on the committed state.
-- **1f-2:** `load/load.test.js` (AC5) and the Phase 1 summary. Not done.
+- **1f-1:** committed as `e8fbb99`. The full `npm test` in default clone mode on `e8fbb99` passed: api 38/38, stack 14/14, exit 0, 326 s.
+- **1f-2:** built and run, **not committed**: `tests/load/load.test.js` (AC5, `npm run test:load`) and `phase1-summary.md`. Results are in the summary and in the 1f-2 report. The load test is self-contained (own stack `collabdocs-load`, port 3195); `tests/run.js` runs it in the order api, load, stack. Full `npm test` (default clone mode, working tree with load wired in): api 38/38, load 2/2, stack 14/14, exit 0, 8 m 21 s (501 s).
 - Phase 2 must not start until Phase 1 is approved.
 
 ## 6. Working rules
@@ -82,8 +82,8 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - Git: stage by explicit path with `git add -f`; never `git add -A`, `git commit -a` or force-push; show `git diff --cached --stat` before every commit; commit only when told; end commit messages with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
 
 ## 7. Git state (branch `CollabDoc`, parent repo `/home/asafgalili/git`)
-- Committed: `90a7068` Phase 1e: backup service, --check mode, restore docs; `310f810` Handoff: language rule is English; `070da1f` Phase 1d: frontend conflict handling and draft backup; `ede88c1` Phase 1c: platform, observability, optimistic concurrency; `0a9ca52` Add HowToWork.md agent working agreement; `a5f69e2` Phase 0: add handoff document.
-- Staged: nothing. Modified, not committed: this file, `README.md`, `.env.example`, `tests/stack/deploy.test.js`. New, not committed: `tests/stack/clean-checkout.test.js`.
+- Committed: `e8fbb99` Phase 1f-1: README deploy fixes, AC6 clean-checkout test, handoff update; `90a7068` Phase 1e; `310f810` Handoff: language rule is English; `52192a7` Phase 1: handoff summary; `070da1f` Phase 1d; `ede88c1` Phase 1c (with 1a, 1b); `0a9ca52` Add HowToWork.md agent working agreement; `a5f69e2` Phase 0: add handoff document.
+- Staged: nothing. Modified, not committed (1f-2): this file, `package.json` (script `test:load`), `tests/run.js` (runs the load test). New, not committed: `tests/load/load.test.js`, `phase1-summary.md`.
 - Modified and deliberately left out: `HowToWork.md`, `phase0.md`. Untracked and unrelated: `../../algorithms/test.cpp`, `../../c++/claude_schduler/`.
 - The parent `.gitignore` starts with `*`, so new files need `git add -f <explicit path>`.
 

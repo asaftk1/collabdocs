@@ -1,0 +1,337 @@
+// AC5 (NFR1, NFR2): load test at two targets, run and reported separately.
+//   - 100 writes/s: the worksheet's exercise. Asserts the AC5 thresholds.
+//   - 400 writes/s: the design target (peak, phase1-decisions.md 0.3). REPORT-ONLY: it asserts only that
+//     the run completed with no failed requests. The 400 target is NOT enforced by this test.
+//
+// Load generator: one Node process, built-in `http` with a keep-alive agent, no dependencies (7A).
+// One virtual user (VU) = one document, one PUT per second and one GET every 5 s, on a fixed schedule
+// (open loop: a slow server does not slow the senders down). The client measures its own timer lag;
+// if it is large the numbers are not trustworthy and are reported as such.
+//
+// The generator runs on the same machine as the stack, so the figures are conservative (the client
+// competes with the stack for CPU) and are NOT a production figure.
+//
+// Half of the VUs use /_replica/app1 and half /_replica/app2, so each replica's /metrics can be
+// compared with the client's own numbers. This bypasses nginx's balancing: load balancing across
+// replicas is NOT tested by this run (nginx is still in the path).
+//
+// The stack is isolated: project collabdocs-load, port 3195, temp BACKUP_DIR. Any other stack is untouched.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+const { run, projectDir } = require('../helpers/compose');
+
+const PROJECT = 'collabdocs-load';
+const PORT = '3195';
+const WARMUP_MS = 5000;
+const MEASURE_MS = 60000;
+const DOC_BYTES = 20 * 1024;
+const GET_EVERY_MS = 5000;
+const REQUEST_TIMEOUT_MS = 10000;
+const METRICS_WINDOW = 1000; // the sliding window of /metrics (server.js latencyWindowSize)
+const P95_LIMIT_MS = 200; // AC5 threshold for write p95 and read p95
+const RATIO_LIMIT = 2; // AC5: last-10 s write p95 must stay under RATIO_LIMIT x first-10 s write p95
+const LAG_LIMIT_MS = 5; // above this the client's own timing is not trustworthy (agreed with the architect)
+
+const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collabdocs-load-backups-'));
+const env = {
+  ...process.env,
+  COMPOSE_PROJECT_NAME: PROJECT,
+  HTTP_PORT: PORT,
+  POSTGRES_PASSWORD: 'loadpw',
+  BACKUP_DIR: backupDir,
+  BACKUP_UID: String(process.getuid()),
+  BACKUP_GID: String(process.getgid())
+};
+delete env.NODE_TEST_CONTEXT;
+const compose = (args, options) => run('docker', ['compose', ...args], { env, ...options });
+
+const agent = new http.Agent({ keepAlive: true, maxSockets: 1000 });
+
+function request(method, urlPath, body) {
+  return new Promise((resolve) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const started = performance.now();
+    let settled = false;
+    const finish = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve({ ms: performance.now() - started, ...result });
+      }
+    };
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: PORT,
+        method,
+        path: urlPath,
+        agent,
+        timeout: REQUEST_TIMEOUT_MS,
+        headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          let json = null;
+          try {
+            json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          } catch (err) {
+            // non-JSON body
+          }
+          finish({ status: res.statusCode, json });
+        });
+        res.on('error', (err) => finish({ status: 0, error: err.code || err.message }));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('timeout'));
+    });
+    req.on('error', (err) => finish({ status: 0, error: err.code || err.message }));
+    if (payload) {
+      req.write(payload);
+    }
+    req.end();
+  });
+}
+
+function percentile(values, p) {
+  if (values.length === 0) {
+    return null;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+}
+const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function content(vu, n) {
+  const head = `vu=${vu} write=${n} `;
+  return head + 'x'.repeat(DOC_BYTES - head.length);
+}
+
+async function metrics(replica) {
+  const res = await request('GET', `/_replica/${replica}/metrics`);
+  assert.equal(res.status, 200, `metrics of ${replica}`);
+  return res.json;
+}
+
+async function dockerStats() {
+  try {
+    const { stdout } = await run(
+      'docker',
+      ['stats', '--no-stream', '--format', '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}'],
+      { env, timeout: 30000 }
+    );
+    const lines = stdout.trim().split('\n').filter((l) => l.startsWith(PROJECT + '-'));
+    return lines;
+  } catch (err) {
+    return ['docker stats failed: ' + err.message.split('\n')[0]];
+  }
+}
+
+// One run at a given number of VUs (= writes per second). Returns the raw measurements.
+async function runLoad(vus) {
+  const replicas = ['app1', 'app2'];
+  const users = [];
+  for (let i = 0; i < vus; i++) {
+    const replica = replicas[i % 2];
+    const created = await request('POST', `/_replica/${replica}/api/docs`, { title: `load-${vus}-${i}` });
+    assert.equal(created.status, 201, 'creating the document of VU ' + i);
+    users.push({ i, replica, id: created.json.id, version: created.json.version, writes: 0, inFlight: false });
+  }
+
+  // Requests are recorded with their send time (ms since t0) and completion order.
+  const records = [];
+  const lags = [];
+  let skipped = 0;
+  const t0 = performance.now();
+  const measureStart = WARMUP_MS;
+  const measureEnd = WARMUP_MS + MEASURE_MS;
+  let stopped = false;
+  const pending = new Set();
+
+  function track(p) {
+    pending.add(p);
+    p.finally(() => pending.delete(p));
+  }
+
+  function schedule(fn, atMs) {
+    const delay = Math.max(0, t0 + atMs - performance.now());
+    setTimeout(() => {
+      lags.push(performance.now() - (t0 + atMs));
+      fn();
+    }, delay);
+  }
+
+  function writeTick(u, k) {
+    if (stopped) {
+      return;
+    }
+    // Next write at a fixed time (no drift); VU offsets are spread evenly over one second.
+    schedule(() => writeTick(u, k + 1), (k + 1) * 1000 + (u.i / vus) * 1000);
+    if (u.inFlight) {
+      skipped++; // previous PUT still unanswered: do not send a stale version
+      return;
+    }
+    u.inFlight = true;
+    const sentAt = performance.now() - t0;
+    u.writes++;
+    track(
+      request('PUT', `/_replica/${u.replica}/api/docs/${u.id}`, { content: content(u.i, u.writes), version: u.version }).then((res) => {
+        u.inFlight = false;
+        if (res.status === 200) {
+          u.version = res.json.version;
+        }
+        records.push({ kind: 'PUT', replica: u.replica, sentAt, ms: res.ms, status: res.status, error: res.error });
+      })
+    );
+  }
+
+  function readTick(u, k) {
+    if (stopped) {
+      return;
+    }
+    schedule(() => readTick(u, k + 1), (k + 1) * GET_EVERY_MS + (u.i / vus) * GET_EVERY_MS);
+    const sentAt = performance.now() - t0;
+    track(
+      request('GET', `/_replica/${u.replica}/api/docs/${u.id}`).then((res) => {
+        records.push({ kind: 'GET', replica: u.replica, sentAt, ms: res.ms, status: res.status, error: res.error });
+      })
+    );
+  }
+
+  for (const u of users) {
+    schedule(() => writeTick(u, 0), (u.i / vus) * 1000);
+    schedule(() => readTick(u, 0), (u.i / vus) * GET_EVERY_MS);
+  }
+
+  let stats = [];
+  schedule(async () => {
+    stats = await dockerStats();
+  }, WARMUP_MS + MEASURE_MS / 2);
+
+  await sleep(measureEnd + 50);
+  stopped = true;
+  while (pending.size > 0) {
+    await Promise.all([...pending]);
+  }
+
+  // Server side: read /metrics now, while the window still holds the end of the run
+  // (nothing else is sending; /metrics requests are not counted by the server).
+  const server = {};
+  for (const r of replicas) {
+    server[r] = await metrics(r);
+  }
+
+  return { vus, users, records, lags, skipped, measureStart, measureEnd, server, stats };
+}
+
+function analyse(result) {
+  const { records, measureStart, measureEnd, lags, skipped, server, vus } = result;
+  const inWindow = records.filter((r) => r.sentAt >= measureStart && r.sentAt < measureEnd);
+  const writes = inWindow.filter((r) => r.kind === 'PUT');
+  const reads = inWindow.filter((r) => r.kind === 'GET');
+  const ok = (r) => r.status >= 200 && r.status < 300;
+  const lat = (rs) => rs.filter(ok).map((r) => r.ms);
+
+  const statusCounts = {};
+  for (const r of records) {
+    const key = r.status === 0 ? 'error:' + r.error : String(r.status);
+    statusCounts[key] = (statusCounts[key] || 0) + 1;
+  }
+  const failed = records.filter((r) => !ok(r));
+  const conflicts = records.filter((r) => r.status === 409).length;
+  const fiveXX = records.filter((r) => r.status >= 500).length;
+  const networkErrors = records.filter((r) => r.status === 0).length;
+
+  const first10 = writes.filter((r) => r.sentAt < measureStart + 10000);
+  const last10 = writes.filter((r) => r.sentAt >= measureEnd - 10000);
+
+  // Per replica: the last METRICS_WINDOW requests completed by the client (all kinds, same as /metrics).
+  // Completion order is the order the records were pushed.
+  const perReplica = {};
+  for (const name of ['app1', 'app2']) {
+    const all = records.filter((r) => r.replica === name);
+    const lastN = all.slice(-METRICS_WINDOW);
+    const clientP95 = percentile(lastN.map((r) => r.ms), 95);
+    const serverP95 = server[name].latencyMs.p95;
+    perReplica[name] = {
+      clientP95Last1000: r1(clientP95),
+      metricsP95: serverP95,
+      diffMs: serverP95 === null ? null : r1(clientP95 - serverP95),
+      metricsSampleSize: server[name].latencyMs.sampleSize,
+      clientSampleSize: lastN.length
+    };
+  }
+
+  const writeP95 = percentile(lat(writes), 95);
+  const readP95 = percentile(lat(reads), 95);
+  return {
+    targetWritesPerSecond: vus,
+    achievedWritesPerSecond: r1(writes.length / (MEASURE_MS / 1000)),
+    skippedWritesBecausePreviousInFlight: skipped,
+    measuredWrites: writes.length,
+    measuredReads: reads.length,
+    writeLatencyMs: { p50: r1(percentile(lat(writes), 50)), p95: r1(writeP95), p99: r1(percentile(lat(writes), 99)), max: r1(Math.max(...lat(writes))) },
+    readLatencyMs: { p50: r1(percentile(lat(reads), 50)), p95: r1(readP95), p99: r1(percentile(lat(reads), 99)), max: r1(Math.max(...lat(reads))) },
+    writeP95First10sMs: r1(percentile(lat(first10), 95)),
+    writeP95Last10sMs: r1(percentile(lat(last10), 95)),
+    statusCounts,
+    failedRequests: failed.length,
+    nonSuccessResponses: failed.filter((r) => r.status !== 0).length,
+    http409: conflicts,
+    http5xx: fiveXX,
+    networkErrorsOrTimeouts: networkErrors,
+    clientTimerLagMs: { p95: r1(percentile(lags, 95)), p99: r1(percentile(lags, 99)), max: r1(Math.max(...lags)) },
+    clientTimingTrustworthy: percentile(lags, 95) <= LAG_LIMIT_MS,
+    perReplica,
+    stackStatsMidRun: result.stats
+  };
+}
+
+function printReport(report) {
+  console.log(
+    `\n===== AC5 load report: ${report.targetWritesPerSecond} writes/s target =====\n` +
+      `Duration ${MEASURE_MS / 1000} s measured (+${WARMUP_MS / 1000} s warm-up excluded). Mix per VU: 1 PUT/s on its own ${DOC_BYTES / 1024} KB document + 1 GET every ${GET_EVERY_MS / 1000} s.\n` +
+      'Load generator runs on the SAME machine as the stack: conservative, NOT a production figure.\n' +
+      'VUs go through /_replica/app1 and /_replica/app2 (half each): nginx balancing is bypassed and NOT tested here.\n' +
+      JSON.stringify(report, null, 2) +
+      '\n'
+  );
+}
+
+test.before(async () => {
+  assert.equal(env.COMPOSE_PROJECT_NAME, 'collabdocs-load');
+  await compose(['down', '-v', '--remove-orphans']);
+  await compose(['up', '-d', '--build', '--wait'], { timeout: 600000 });
+});
+
+test.after(async () => {
+  agent.destroy();
+  await compose(['down', '-v', '--remove-orphans']).catch((err) => console.error(err.message));
+  fs.rmSync(backupDir, { recursive: true, force: true });
+});
+
+test('AC5: 100 writes/s (the exercise), thresholds asserted', { timeout: 5 * 60 * 1000 }, async () => {
+  const report = analyse(await runLoad(100));
+  printReport(report);
+  assert.equal(report.http5xx, 0, `5xx responses: ${report.http5xx}, must be 0`);
+  assert.equal(report.failedRequests, 0, `failed requests (network errors, timeouts, any non-2xx): ${report.failedRequests}, must be 0`);
+  assert.ok(report.writeLatencyMs.p95 < P95_LIMIT_MS, `write p95 ${report.writeLatencyMs.p95} ms must be < ${P95_LIMIT_MS} ms`);
+  assert.ok(report.readLatencyMs.p95 < P95_LIMIT_MS, `read p95 ${report.readLatencyMs.p95} ms must be < ${P95_LIMIT_MS} ms`);
+  assert.ok(
+    report.writeP95Last10sMs < RATIO_LIMIT * report.writeP95First10sMs,
+    `write p95 last 10 s (${report.writeP95Last10sMs} ms) must be < ${RATIO_LIMIT} x first 10 s (${report.writeP95First10sMs} ms) = ${RATIO_LIMIT * report.writeP95First10sMs} ms`
+  );
+});
+
+test('400 writes/s (design target): REPORT-ONLY, the target is not enforced', { timeout: 5 * 60 * 1000 }, async () => {
+  const report = analyse(await runLoad(400));
+  printReport(report);
+  assert.equal(report.failedRequests, 0, 'the run completed with no failed requests');
+});

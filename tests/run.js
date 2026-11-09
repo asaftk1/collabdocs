@@ -1,4 +1,5 @@
-// `npm test`: brings up an isolated stack, runs the api tests against it through nginx, then the stack tests.
+// `npm test`: brings up an isolated stack, runs the api tests against it through nginx, then the load test
+// (its own stack), then the stack tests.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const { compose, env, baseUrl, backupDir } = require('./helpers/compose');
@@ -18,8 +19,10 @@ async function main() {
       API_BASE: baseUrl,
       API_URLS: baseUrl + '/_replica/app1,' + baseUrl + '/_replica/app2'
     });
+    // The load test brings up and removes its own isolated stack (project collabdocs-load, port 3195).
+    const loadCode = await node(['--test', 'tests/load/load.test.js'], {});
     const stackCode = await node(['--test', '--test-concurrency=1', 'tests/stack/*.test.js'], {});
-    code = apiCode || stackCode;
+    code = apiCode || loadCode || stackCode;
   } finally {
     await compose(['down', '-v', '--remove-orphans']).catch((err) => console.error(err.message));
     fs.rmSync(backupDir, { recursive: true, force: true });
