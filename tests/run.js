@@ -1,6 +1,7 @@
 // `npm test`: brings up an isolated stack, runs the api tests against it through nginx, then the stack tests.
 const { spawn } = require('node:child_process');
-const { compose, env, baseUrl } = require('./helpers/compose');
+const fs = require('node:fs');
+const { compose, env, baseUrl, backupDir } = require('./helpers/compose');
 
 function node(args, extraEnv) {
   return new Promise((resolve) => {
@@ -21,6 +22,7 @@ async function main() {
     code = apiCode || stackCode;
   } finally {
     await compose(['down', '-v', '--remove-orphans']).catch((err) => console.error(err.message));
+    fs.rmSync(backupDir, { recursive: true, force: true });
   }
   process.exit(code);
 }

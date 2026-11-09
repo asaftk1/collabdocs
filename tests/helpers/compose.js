@@ -1,14 +1,24 @@
 const { execFile } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const projectDir = path.join(__dirname, '..', '..');
+
+// The isolated stack writes its dumps to a temp directory (not ./backups). The path is fixed per
+// user so that tests/run.js and every stack test process agree on it; run.js removes it at the end.
+const backupDir = path.join(os.tmpdir(), 'collabdocs-test-backups-' + process.getuid());
+fs.mkdirSync(backupDir, { recursive: true });
 
 // Isolated test stack by default, so a developer's running stack and its volume are never touched.
 const env = {
   ...process.env,
   COMPOSE_PROJECT_NAME: process.env.COMPOSE_PROJECT_NAME || 'collabdocs-test',
   HTTP_PORT: process.env.HTTP_PORT || '3180',
-  POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw'
+  POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw',
+  BACKUP_DIR: backupDir,
+  BACKUP_UID: process.env.BACKUP_UID || String(process.getuid()),
+  BACKUP_GID: process.env.BACKUP_GID || String(process.getgid())
 };
 
 const baseUrl = 'http://localhost:' + env.HTTP_PORT;
@@ -73,4 +83,4 @@ async function status(url, options) {
   }
 }
 
-module.exports = { compose, run, up, freshStack, inspect, sleep, waitFor, status, env, baseUrl, projectDir };
+module.exports = { compose, run, up, freshStack, inspect, sleep, waitFor, status, env, baseUrl, projectDir, backupDir };

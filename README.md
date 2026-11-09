@@ -14,13 +14,15 @@ A collaborative document editor, built in phases. This README covers the Phase 1
 git clone --branch CollabDoc <repo-url> collabdocs-repo
 cd collabdocs-repo/projects/CollabDocs
 cp .env.example .env
+printf 'BACKUP_UID=%s\nBACKUP_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
+mkdir -p backups
 docker compose up -d --build --wait
 ```
 <!-- deploy:end -->
 
 Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`).
 
-Before the first start, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only). The start command returns when the database, the schema step, both app replicas and nginx are healthy.
+Before the first start, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only). The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, the schema step, both app replicas and nginx are healthy.
 
 ## Operate
 
@@ -57,9 +59,40 @@ http://localhost:3000/_replica/app2/api/docs
 
 Not in Phase 1: history, dashboards, alerting, tracing and third-party monitoring (Phase 2).
 
+## Backups
+
+A `backup` service runs `pg_dump -Fc` once at start and then every hour (`BACKUP_INTERVAL_SECONDS`, default 3600). Dumps go to `BACKUP_DIR` on the host (default `./backups`):
+
+```
+backups/hourly/collabdocs-<UTC timestamp>.dump   the 24 newest are kept
+backups/daily/collabdocs-<UTC date>.dump         the first dump of each UTC day; the 7 newest are kept
+```
+
+A dump is written under a `.tmp-` name and renamed when complete, so a partial dump never looks valid.
+
+**Directory ownership.** The backup container runs as `BACKUP_UID:BACKUP_GID` so the dumps belong to you. Set both in `.env` from `id -u` and `id -g`; 1000 is only a default, and the deploy block above appends your values. Create `BACKUP_DIR` yourself before the first start (`mkdir -p backups`) and make sure that user can write to it. If the directory does not exist, Docker creates it owned by root, and the same happens if you create it as root: the backup container cannot write to it. It then keeps running, logs `cannot create backup directories` (plus `Permission denied` lines from `mkdir`) and retries every interval, and after about 60 seconds it shows `unhealthy`, so `docker compose up --wait` exits with an error. To fix it, `chown` the directory (this needs root rights, for example `sudo`) to `BACKUP_UID:BACKUP_GID` and run `docker compose restart backup`.
+
+**Is it working?** `docker compose ps -a` shows the `backup` service `healthy` while the newest hourly dump is younger than twice the interval, and `unhealthy` otherwise (Docker only reports this, it restarts nothing). `docker compose logs backup` shows one JSON line per dump or failure. A failed dump is logged and retried at the next interval.
+
+> **Warning: copy the dumps off the host.** The dumps live on the same machine as the database. If the host or its disk is lost, dumps that exist only there are lost with it, and host-loss recovery is then impossible. Phase 1 does not copy them automatically. Regularly copy `BACKUP_DIR` to another machine or storage (for example `rsync` or `scp`), or point `BACKUP_DIR` at another disk or a network share.
+
+### Restore (for example on a new host)
+
+1. Deploy as above on the new host, but start only the database, then create the empty tables:
+   `docker compose up -d --wait db` and then `docker compose run --rm schema`. (Do not use `up --wait db schema`: `schema` runs once and exits, and `--wait` reports that exit as a failure.)
+2. Put the dump you want in a directory on the new host, for example `backups/hourly/collabdocs-20260101T120000Z.dump`.
+3. Restore it into the `collabdocs` database (drops and recreates the tables from the dump):
+   ```bash
+   docker compose exec -T db pg_restore -U collabdocs -d collabdocs --clean --if-exists --no-owner < backups/hourly/collabdocs-20260101T120000Z.dump
+   ```
+   (Use your `POSTGRES_USER` and `POSTGRES_DB` if you changed them.)
+4. Start everything: `docker compose up -d --wait`.
+
+Data written after the chosen dump is lost (at most one interval, if the newest dump was copied off the host). Restoring takes longer than 60 seconds, so this path does not meet NFR3; it is an accepted gap. The `docker compose exec` form needs the dump on the host side only, so no file has to be copied into a container.
+
 ## Tests
 
-`npm test` starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, then the stack tests (persistence, failover, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
+`npm test` starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, then the stack tests (backup, persistence, failover, health, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
 
 ## Known gaps
 
@@ -67,5 +100,4 @@ Not in Phase 1: history, dashboards, alerting, tracing and third-party monitorin
 - A replica whose process crashes is restarted by Docker automatically (about 1 s). A replica that is stopped or killed by an operator (`docker stop`, `docker kill`, `docker compose stop`) is not restarted: Docker treats that as intentional.
 - A replica that hangs is routed around by nginx but is not restarted automatically; an operator has to restart it. The first request that reaches a hung replica waits the 5 s proxy timeout and is then retried on the other replica (`GET` and `PUT`). A `POST` (document creation) is deliberately not retried: if the first attempt had already been applied, a retry would create a duplicate document. So that one request can return `504`, and the client can simply create the document again.
 - nginx looks up the addresses of `app1` and `app2` only when it starts. Compose restarts nginx automatically whenever it recreates a replica. If a replica comes back with a different address by another route (for example a Docker restart-policy restart after both replicas went down), run `docker compose restart nginx`.
-- Host-loss recovery takes longer than 60 seconds (backups arrive in a later step of this phase).
-- The editor page does not yet send `version`, so saving from the browser fails until the frontend step.
+- Host-loss recovery takes longer than 60 seconds, and works only if the dumps were copied off the host (see Backups). Anything written after the last dump is lost.

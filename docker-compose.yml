@@ -88,5 +88,35 @@ services:
       timeout: 3s
       retries: 5
 
+  # Hourly pg_dump into ${BACKUP_DIR}. Runs as the host user (BACKUP_UID/BACKUP_GID) so the dumps
+  # on the host belong to the operator. Healthy = the newest hourly dump is under 2 x the interval
+  # old; Docker only reports this, it does not restart anything.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    init: true
+    user: "${BACKUP_UID:-1000}:${BACKUP_GID:-1000}"
+    command: ["sh", "/scripts/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-collabdocs}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-collabdocs}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
+    volumes:
+      - ./scripts/backup.sh:/scripts/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+      schema:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "sh", "/scripts/backup.sh", "--check"]
+      interval: 10s
+      timeout: 5s
+      retries: 1
+      start_period: 60s
+
 volumes:
   pgdata:
