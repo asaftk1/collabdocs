@@ -30,12 +30,12 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - **1d Frontend** (`070da1f`, "Phase 1d: frontend conflict handling and draft backup"): `public/doc.html` rewrite, `tests/helpers/editor.js`, `tests/api/ui-contract.test.js` (16 tests, mutation-checked). **The architect's manual browser checklist passed.** Not verified: large documents (keepalive/JSON limits).
 - **1e Operations** (`90a7068`, "Phase 1e: backup service, --check mode, restore docs"): `backup` Compose service, `scripts/backup.sh` (`--once`, `--check`), README Backups and restore sections, `stack/backup.test.js` (4 tests: retention with seeded files plus a real dump, `--check`, real service dump restored into a scratch DB with matching rows, failure with the database stopped). Approved. Also checked by hand: a non-1000 `BACKUP_UID`, a root-owned `BACKUP_DIR` and its `chown` fix, and the README restore steps on a simulated new host (this found and fixed README restore step 1: `up --wait db schema` returns exit 1 because `schema` exits, so it is now `up -d --wait db` then `run --rm schema`).
 - **1f Verification is split:** **1f-1** (AC1 and AC6: deployment proof) first, then **1f-2** (AC5 load test plus the Phase 1 summary).
-- **1f-1 Deployment proof** (built and run, **not yet committed**; approved to commit only when the architect says so):
+- **1f-1 Deployment proof** (committed as `e8fbb99`):
   - `npm test` on a fresh clone of the committed state `90a7068` (`npm ci`, then `npm test`): exit 0, api 38/38, stack 13/13, 304 s.
   - README deploy block run by hand on a real `git clone` (warm image cache): `up --wait` 15.3 s, `/healthz` 200 on both replicas, create and PUT through nginx worked.
   - **Cold-cache deploy, measured by hand: one measurement per mode, not a precise figure.** Both ran on this machine's network, inside a nested Docker daemon (`docker:dind`, privileged, 0 images and an empty build cache), against a real `git clone`, with the `docker:dind` image pull (112 s) excluded. Network speed inside the nested daemon may differ from the host. Run A, the README block as written: 198 s clone to healthy, `/healthz` 200 on both replicas at 195 s (pulls and build overlapped, so they cannot be separated). Run B, the same steps with pull, build and up as separate commands: 279 s total, of which pull (postgres + nginx) 166 s, app image build (includes the `node:22-alpine` pull and `npm ci`) 96 s, `up --wait` 16 s. Both are under NFR5 (600 s). Timer resolution was 1 s. The AC1 test in the suite (`stack/deploy.test.js`) is still warm-cache only; the cold-cache evidence is manual.
   - **AC6:** `tests/stack/clean-checkout.test.js` built: clones the committed repo, checks there is no `node_modules`, runs `npm ci`, starts its own stack (project `collabdocs-clean`, port 3200, temp `BACKUP_DIR`), runs `npm run test:api` there (38/38) and cleans up (23 s). It was mutation-checked (pointing the API tests at a dead port made it fail), but the failure message of that mutant run was not verified. A first run failed because an inherited `NODE_TEST_CONTEXT` silenced the nested `node --test`; the test now deletes that variable.
-  - **README findings, fixed in the working tree (a-d):** (a) the project name (directory name) and port 3000 collide with another stack on the same machine: documented, `COMPOSE_PROJECT_NAME` / `HTTP_PORT` in `.env`; (b) the placeholder password: `.env.example` now leaves `POSTGRES_PASSWORD` empty and Compose refuses to start until it is set; (c) `<REPO_URL>` and `<BRANCH>` are now explicit placeholders; (d) Linux-only is stated as a limitation. `deploy.test.js` now injects a password after `cp` and substitutes both placeholders.
+  - **README findings, fixed (a-d):** (a) the project name (directory name) and port 3000 collide with another stack on the same machine: documented, `COMPOSE_PROJECT_NAME` / `HTTP_PORT` in `.env`; (b) the placeholder password: `.env.example` now leaves `POSTGRES_PASSWORD` empty and Compose refuses to start until it is set; (c) `<REPO_URL>` and `<BRANCH>` are now explicit placeholders; (d) Linux-only is stated as a limitation. `deploy.test.js` now injects a password after `cp` and substitutes both placeholders.
   - **Test counts at the last full run (working tree with the 1f-1 changes, `DEPLOY_SOURCE=worktree`):** api 38/38, stack 14/14, exit 0, 326 s. `deploy.test.js` (worktree) 15 s.
 
 ## 3. Acceptance criteria 1-6
@@ -45,8 +45,8 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 | 2 State survives recreation | done | `stack/persistence.test.js` passes (db-recreate case run repeatedly). |
 | 3 Concurrent saves | done | `api/concurrency.test.js` (50 rounds, one PUT per replica path) passes. |
 | 4 Health + storage-loss detection | done | `stack/health.test.js` and `api/observability.test.js` pass (503 about 2.0 s against a 3 s limit). |
-| 5 Load test | **built, passing, not committed** | `tests/load/load.test.js`: 100 writes/s asserted (passes); 400 writes/s report-only (not enforced). Same-machine generator, bypasses nginx balancing. See `phase1-summary.md`. |
-| 6 Suite runs from clean checkout | **built, passing, not committed** | `stack/clean-checkout.test.js` passes (23 s, 38/38 in the clone). Mutation-checked; the mutant's failure message was not verified. It tests the committed state only and runs the API tests, not the stack tests. |
+| 5 Load test | **built, passing, committed (`4df3adb`)** | `tests/load/load.test.js`: 100 writes/s asserted (passes); 400 writes/s report-only (not enforced). Same-machine generator, bypasses nginx balancing. See `phase1-summary.md`. |
+| 6 Suite runs from clean checkout | **built, passing, committed (`e8fbb99`)** | `stack/clean-checkout.test.js` passes (23 s, 38/38 in the clone). Mutation-checked; the mutant's failure message was not verified. It tests the committed state only and runs the API tests, not the stack tests. |
 
 ## 4. Known gaps and unverified items
 - The original 502 on a PUT through nginx while a replica was stopped (1b failover test 3) was never reproduced; cause unconfirmed. PUT retry was verified to work.
@@ -67,7 +67,7 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 
 ## 5. What remains
 - **1f-1:** committed as `e8fbb99`. The full `npm test` in default clone mode on `e8fbb99` passed: api 38/38, stack 14/14, exit 0, 326 s.
-- **1f-2:** built and run, **not committed**: `tests/load/load.test.js` (AC5, `npm run test:load`) and `phase1-summary.md`. Results are in the summary and in the 1f-2 report. The load test is self-contained (own stack `collabdocs-load`, port 3195); `tests/run.js` runs it in the order api, load, stack. Full `npm test` (default clone mode, working tree with load wired in): api 38/38, load 2/2, stack 14/14, exit 0, 8 m 21 s (501 s).
+- **1f-2:** committed as `4df3adb` (`tests/load/load.test.js`, `npm run test:load`, wired into `tests/run.js` in the order api, load, stack; `phase1-summary.md`; handoff update). The load test uses its own stack `collabdocs-load` on port 3195. Full `npm test` in default clone mode on the committed `4df3adb`: api 38/38, load 2/2, stack 14/14, exit 0, 8 m 1 s (481 s). In that run write p95 was 6.9 ms at 100 writes/s and 4.3 ms at 400 writes/s (the 400 target is report-only, not enforced).
 - Phase 2 must not start until Phase 1 is approved.
 
 ## 6. Working rules
@@ -82,8 +82,8 @@ Source of truth: `phase1-decisions.md` (decision log) and `phase1-spec.md` (spec
 - Git: stage by explicit path with `git add -f`; never `git add -A`, `git commit -a` or force-push; show `git diff --cached --stat` before every commit; commit only when told; end commit messages with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
 
 ## 7. Git state (branch `CollabDoc`, parent repo `/home/asafgalili/git`)
-- Committed: `e8fbb99` Phase 1f-1: README deploy fixes, AC6 clean-checkout test, handoff update; `90a7068` Phase 1e; `310f810` Handoff: language rule is English; `52192a7` Phase 1: handoff summary; `070da1f` Phase 1d; `ede88c1` Phase 1c (with 1a, 1b); `0a9ca52` Add HowToWork.md agent working agreement; `a5f69e2` Phase 0: add handoff document.
-- Staged: nothing. Modified, not committed (1f-2): this file, `package.json` (script `test:load`), `tests/run.js` (runs the load test). New, not committed: `tests/load/load.test.js`, `phase1-summary.md`.
+- Committed: `4df3adb` Phase 1f-2: load test (AC5), Phase 1 summary, handoff update; `e8fbb99` Phase 1f-1; `90a7068` Phase 1e; `310f810` Handoff: language rule is English; `52192a7` Phase 1: handoff summary; `070da1f` Phase 1d; `ede88c1` Phase 1c (with 1a, 1b); `0a9ca52` Add HowToWork.md agent working agreement; `a5f69e2` Phase 0: add handoff document.
+- Staged: nothing. Modified, not committed: nothing in this project directory except `HowToWork.md` and `phase0.md` (deliberately left out).
 - Modified and deliberately left out: `HowToWork.md`, `phase0.md`. Untracked and unrelated: `../../algorithms/test.cpp`, `../../c++/claude_schduler/`.
 - The parent `.gitignore` starts with `*`, so new files need `git add -f <explicit path>`.
 
