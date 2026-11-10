@@ -123,12 +123,12 @@ Verified with curl against a running server (started with `PORT=3911 node server
 - `GET /` returns `200`.
 
 Browser testing was done manually by the project owner. Results:
-- [PENDING] `npm run dev` starts the app and `http://localhost:3000` loads (criterion 1).
-- [PENDING] Create, edit, list and reopen work through the UI (criterion 2).
-- [PENDING] Edits persist across a page refresh (criterion 3).
-- [PENDING] The `beforeunload` flush saves the last edit when the tab is closed or navigated away.
-- [PENDING] Kill and restart the process: documents and content are present and editable in the UI (criterion 4, UI level).
-- [PENDING] Unknown id in `doc.html?id=...` shows "Document not found".
+- `npm run dev` starts the app and `http://localhost:3000` loads (criterion 1).
+- Create, edit, list and reopen work through the UI (criterion 2).
+- Edits persist across a page refresh (criterion 3).
+- The `beforeunload` flush saves the last edit when the tab is closed or navigated away.
+- Kill and restart the process: documents and content are present and editable in the UI (criterion 4, UI level).
+- Unknown id in `doc.html?id=...` shows "Document not found".
 
 No automated tests exist (out of scope for Phase 0).
 
