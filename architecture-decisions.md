@@ -1,0 +1,1057 @@
+# CollabDocs: Architecture Decisions (running log)
+
+Single source of truth for architecture decisions, organized by phase (layer). Every decision is recorded in the 5-field format: **Choice, Why, Considered, Tradeoff, Revisit when.**
+
+How to read the status markers:
+- **Phase 1 decisions D1-D5 and D2b** were approved by the Software Architect in the Phase 1 log. Their Choice, Why, Considered and Tradeoff text is carried over from that log with nothing dropped; it was only re-sorted into the 5 fields. The **spec-step choices** are also approved, but their original table gave one cell per item, so some Why and Tradeoff lines there were written by the agent and are marked DRAFT.
+- **Phase 0 decisions** are taken from `phase0.md` section 7 ("Key decisions and why"). Only Choice and Why come from that source. Their Considered and Tradeoff text is **DRAFT**, written by the agent from those Why lines.
+- **Every "Revisit when" line is DRAFT** until the Software Architect confirms it can explain it. A DRAFT line is not a decision.
+- Material that was in the old Phase 1 log but does not fit one of the 5 fields (deferred items, the "15 developers vs 1" note, the explicit Phase 2 deferrals) is kept under the field it belongs to and labelled as carried over.
+
+---
+
+# Architecture diagram (cumulative)
+
+**Current state: as-built Phase 0 + Phase 1.** Approved by the Software Architect, pending the architect's own render check. The nginx port label was corrected in Phase 2 planning (P2-S4); nothing else changed. The Phase 2 target diagram is in `phase2-plan.md` section 5 and is not yet approved. Phase 2 additions will be drafted on top of this diagram, with new components marked in a third colour.
+
+```mermaid
+flowchart TB
+  user([User])
+
+  subgraph PRES["Presentation layer: browser"]
+    idx["index.html<br/>document list + create<br/>vanilla JS"]
+    doc["doc.html<br/>textarea editor<br/>1 s debounced autosave<br/>409 banner, localStorage draft"]
+  end
+
+  subgraph EDGE["Edge layer: Docker Compose, one host"]
+    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover, retry error/timeout<br/>/_replica/app1|app2 paths"]
+  end
+
+  subgraph APP["Application layer: 2 stateless replicas, Node 22"]
+    app1["app1<br/>Express 4<br/>static files + REST API<br/>/healthz, /metrics<br/>JSON logs, in-process metrics"]
+    app2["app2<br/>same image as app1"]
+  end
+
+  subgraph DATA["Data layer"]
+    pg[("PostgreSQL 16<br/>documents table, version column<br/>named volume pgdata")]
+  end
+
+  subgraph OPS["Operations: one-shot and background services"]
+    schema["schema (one-shot)<br/>numbered SQL migrations<br/>advisory lock"]
+    backup["backup<br/>hourly pg_dump<br/>24 hourly + 7 daily<br/>healthcheck: backup.sh --check"]
+    dumps[/"BACKUP_DIR<br/>host bind mount"/]
+  end
+
+  user --> idx
+  user --> doc
+  idx -- "HTTP: GET/POST /api/docs" --> nginx
+  doc -- "HTTP: GET/PUT /api/docs/:id<br/>PUT requires version, 409 on conflict" --> nginx
+  nginx -- "HTTP, load-balanced" --> app1
+  nginx -- "HTTP, load-balanced" --> app2
+  app1 -- "SQL via pg pool" --> pg
+  app2 -- "SQL via pg pool" --> pg
+  schema -- "SQL DDL at start" --> pg
+  backup -- "pg_dump" --> pg
+  backup -- "writes dump files" --> dumps
+
+  classDef p0 fill:#e8f0fe,stroke:#4a6fa5,color:#000
+  classDef p1 fill:#e6f4ea,stroke:#3b7d4f,color:#000
+  class idx,doc p0
+  class nginx,app1,app2,pg,schema,backup,dumps p1
+```
+
+**Legend:**
+- Blue: built in Phase 0, with a Phase 1 change (`doc.html` gained the version handling, the 409 banner and the draft backup). The Express code in `server.js` is also Phase 0 in origin and runs inside `app1` and `app2`.
+- Green: new in Phase 1.
+- Phase 0's JSON files in `data/` are not shown. They are unused and were not migrated (Phase 1, item 6).
+- Not visible in the diagram: handlers call the `pg` driver directly (no abstraction layer until Phase 3), and the Express app has no auth, no sessions and no WebSocket.
+
+---
+
+# Phase 0: Prototype (single process, file storage)
+
+Source: `phase0.md` section 7. Phase 0 goal: prove the product idea in a browser with the simplest possible implementation. Later phases solve what Phase 0 deliberately left open.
+
+> Status note: Choice and Why are quoted from `phase0.md`. **Considered and Tradeoff below are DRAFT**, written by the agent from those Why lines; they become final only when the Software Architect confirms they can explain them.
+
+## P0-1. Runtime and frontend stack
+
+- **Choice:** Node + Express backend, vanilla frontend (no framework, no build step).
+- **Why:** One runtime and one dependency, no build step, `npm run dev` as the only start command.
+- **Considered (DRAFT):**
+  - Node + Express with vanilla JS (chosen): minimal moving parts; no tooling to learn. Disadvantage: no component structure, hand-written DOM code.
+  - A frontend framework with a build step: structure and ecosystem, but adds a toolchain that Phase 0 did not need.
+  - A heavier backend framework: more conventions, but more dependencies for four routes.
+- **Tradeoff (DRAFT):** Gives up frontend structure and framework tooling; the vanilla pages will be harder to grow.
+- **Revisit when (DRAFT):** The UI needs shared components or state across pages (for example live editing with presence), or a second developer joins and needs enforced structure.
+
+## P0-2. Storage: one JSON file per document
+
+- **Choice:** One JSON file per document under `data/`.
+- **Why:** Documents cannot corrupt each other, the data is easy to inspect, and no database is needed (a database is Phase 1).
+- **Considered (DRAFT):**
+  - One file per document (chosen): isolation, inspectability, zero infrastructure. Disadvantage: no safe concurrent access, no queries, partial-write risk.
+  - A single JSON file for everything: simpler, but one corrupt write damages all documents.
+  - A database: durable and queryable, but out of scope for the Phase 0 goal.
+- **Tradeoff (DRAFT):** Gives up atomic writes, concurrent access and querying; accepted because Phase 0 is single-process.
+- **Revisit when (DRAFT):** **Already triggered and superseded by Phase 1 D2** (PostgreSQL), because two replicas need shared atomic writes.
+
+## P0-3. Document ids: UUID file names plus a regex check
+
+- **Choice:** UUID file names, with a regex check on the `:id` parameter.
+- **Why:** The id goes into a file path, so the check blocks path traversal such as `../`. It is the only input validation beyond the title and content type checks.
+- **Considered (DRAFT):**
+  - UUID plus regex (chosen): unguessable-ish ids and a cheap traversal block. Disadvantage: the regex is the only guard.
+  - Sequential integer ids: simpler, but guessable and enumerable.
+  - No id validation: shortest code, but path traversal is possible.
+- **Tradeoff (DRAFT):** Gives up richer input validation (a Phase 5 concern); one regex is the only protection.
+- **Revisit when (DRAFT):** Ids stop being used as file paths (already true after Phase 1: they are database keys, and the regex is kept as a format check), or when a validation layer is introduced (Phase 5).
+
+## P0-4. Two static pages with plain links
+
+- **Choice:** Two static pages (list, editor); the editor opens as `doc.html?id=<uuid>`.
+- **Why:** Reopening a document is a normal URL, so refresh and bookmarks work without a router.
+- **Considered (DRAFT):**
+  - Two static pages (chosen): no routing code; bookmarkable. Disadvantage: full page loads, no shared client state.
+  - A single-page app with a client router: smoother navigation, but needs a router and usually a framework.
+- **Tradeoff (DRAFT):** Gives up a single-page experience and shared client state between list and editor.
+- **Revisit when (DRAFT):** Real-time features or presence need state to persist across navigation, or page loads become a visible performance problem.
+
+## P0-5. Autosave with a debounce of about 1 s
+
+- **Choice:** Autosave about 1 second after the last keystroke; the timer resets on every keystroke.
+- **Why:** Chosen over a Save button so users do not lose edits.
+- **Considered (DRAFT):**
+  - Debounced autosave at about 1 s (chosen): few requests, little data loss. Disadvantage: up to 1 s of unsaved edits.
+  - Explicit Save button: fewest requests, but users can lose edits.
+  - Save on every keystroke: least loss, but the most requests.
+- **Tradeoff (DRAFT):** Gives up up to about 1 s of edits that exist only in the browser; accepts one request per second per typing user (this is the write-rate assumption in the Phase 1 sizing math).
+- **Revisit when (DRAFT):** Real-time sync (Phase 2) changes the save cadence, or measured write load breaks the sizing math.
+  - *Phase 2 status:* triggered and reviewed. The 1 s persistence debounce is kept; live propagation goes over the socket instead (P2-D3b).
+
+## P0-6. Flush on `beforeunload` with `fetch` and `keepalive`
+
+- **Choice:** On `beforeunload`, send a pending autosave with `fetch(..., { method: "PUT", keepalive: true })`.
+- **Why:** A pending autosave is sent when the tab closes or navigates. `sendBeacon` was not used because it can only send `POST`, and the API uses `PUT`.
+- **Considered (DRAFT):**
+  - `fetch` with `keepalive` (chosen): works with `PUT`. Disadvantage: browsers limit keepalive bodies (about 64 KB).
+  - `sendBeacon`: designed for this case, but `POST` only.
+  - No flush: simplest, but loses the last edits on close.
+- **Tradeoff (DRAFT):** Gives up delivery guarantees for large documents (keepalive size limit) and any chance to show an error to the user (the page is closing).
+- **Revisit when (DRAFT):** Documents routinely exceed the keepalive limit, or the API stops using `PUT`.
+
+## P0-7. Title fixed after creation
+
+- **Choice:** The title cannot be changed after the document is created.
+- **Why:** The requirements do not ask for renaming.
+- **Considered (DRAFT):**
+  - Fixed title (chosen): no rename route, no rename conflicts. Disadvantage: users cannot fix a typo.
+  - Editable title: more useful, but adds a route and concurrency questions not in the requirements.
+- **Tradeoff (DRAFT):** Gives up renaming.
+- **Revisit when (DRAFT):** A requirement for renaming appears.
+
+## P0-8. Plain text only
+
+- **Choice:** Content is the value of a `<textarea>`.
+- **Why:** Rich text would require an editor library.
+- **Considered (DRAFT):**
+  - Plain text in a textarea (chosen): trivial storage and sync. Disadvantage: no formatting.
+  - Rich-text editor library: formatting, but a dependency, a document model and more complex conflict handling.
+- **Tradeoff (DRAFT):** Gives up formatting.
+- **Revisit when (DRAFT):** A requirement for formatted text appears (this also changes the conflict-resolution options in Phase 2).
+
+## P0-9. Inline script and CSS, single backend file
+
+- **Choice:** Scripts and CSS are inline in the HTML pages; the whole backend is one file (`server.js`).
+- **Why:** The spec forbids abstractions in Phase 0.
+- **Considered (DRAFT):**
+  - Inline and single file (chosen): nothing to wire together. Disadvantage: nothing is reusable or separately testable.
+  - Separate files and modules: cleaner, but contradicts the Phase 0 spec.
+- **Tradeoff (DRAFT):** Gives up modularity; route handlers, storage and UI logic are mixed.
+- **Revisit when (DRAFT):** Phase 3 (abstractions) and Phase 4 (business-rule extraction) begin, or the file grows past what one person can hold in their head.
+
+---
+
+# Phase 1: Platform (compute, storage, deployment, observability)
+
+## Context
+
+### Target environment
+A single machine (local or one host) running Docker Compose. No cloud VM and no cloud provisioning in Phase 1.
+
+### Requirements referenced
+NFR numbering follows the worksheet's own citations, counting from 0.
+
+| Id | Requirement |
+|---|---|
+| FR1 | Deployable to a clean machine via a documented, reproducible procedure |
+| FR2 | State survives recreation of the runtime (process, container, VM) |
+| FR3 | Concurrent writes to the same document do not silently lose content |
+| FR4 | An operator can determine system health without reading raw logs |
+| NFR0 | Sized to MVP scale (about 1% of the year-1 goal of 100,000 concurrent users) |
+| NFR1 | Read latency: p95 < 200 ms at MVP scale |
+| NFR2 | Write throughput: sustained MVP-level writes complete without queuing or request loss |
+| NFR3 | Recovery time: < 60 seconds after instance loss |
+| NFR4 | Scale headroom: 10x MVP without re-architecture (re-tuning is fine; replacing the storage tier is not) |
+| NFR5 | Deployment time: < 10 minutes from a fresh git clone to a working instance |
+
+Quality-attribute ranking: **Performance > Resilience > Scalability > Consistency > Maintainability.**
+
+### Sizing math (shared by D1 and D2)
+Assumptions (all explicit and open to challenge):
+- **MVP = 1% of 100,000 = 1,000 concurrent users.** The year-1 figure is a growth target, so the MVP is the first launch cohort.
+- **Write rate = 0.2 writes/s per concurrent user.** This is a conservative auto-save cadence of 1 PUT/s per typing user, with 20% of users typing at any moment.
+- **Peak factor = 2x** the average.
+- **Average document size = 20 KB** of plain text.
+- **Users per concurrent user = 10** registered users per concurrent user (year 1).
+- **Documents per user = 5.**
+
+| Quantity | MVP | 10x MVP |
+|---|---|---|
+| Average writes/s (1,000 x 0.2; 10,000 x 0.2) | 200 | 2,000 |
+| **Peak writes/s (x2)** | **400** | **4,000** |
+| Peak write ingress (peak writes/s x 20 KB) | about 8 MB/s | about 80 MB/s |
+
+Storage growth (no history is stored, so growth tracks document count, not write count):
+- **MVP:** 1,000 concurrent x 10 = 10,000 users x 5 docs x 20 KB = 1,000,000 KB, about **1 GB**.
+- **Year 1:** 100,000 concurrent x 10 = 1,000,000 users x 5 docs x 20 KB = 100,000,000 KB, about **100 GB** (fits one disk).
+
+Reference points:
+- The worksheet's own load test is 100 virtual users x 1 write/s = 100 writes/s. The design target (400 peak) is four times stricter.
+- A single PostgreSQL node handles several thousand small-row writes per second. 4,000 peak writes/s at 10x is within one node, so tuning, not replacing the storage tier, covers NFR4.
+- Each PUT sends the whole content, so at 10x the ingress (about 80 MB/s) is a larger concern than the write rate. That is a tuning concern, not an architecture change.
+
+### Contract changes this phase makes (the only ones)
+Phase 0's API paths and document shape stay stable except for the change in D2b:
+- The document gains a `version` integer.
+- `PUT /api/docs/:id` requires `version` in the body.
+- `PUT` can return `409`.
+- New operational endpoints `GET /healthz` and `GET /metrics` (D5).
+
+---
+
+## D1. Compute model and horizontal scaling
+
+**Affects:** FR1, NFR3, NFR4, Resilience. **Status:** approved.
+
+- **Choice:**
+  - **Compute shape:** Docker containers, run by Docker Compose on a single host.
+  - **Instance count at MVP:** 2 stateless app replicas.
+  - **Load balancer:** a self-run nginx reverse proxy in front of the two replicas.
+- **Why:**
+  - Resilience ranks above Maintainability. Two stateless replicas keep serving if one app process dies, which is the NFR3 (recovery under 60 seconds) case that is most likely in practice.
+  - Failure of one replica: nginx stops routing to it. If the replica's process crashes, Docker's restart policy brings it back (measured: about 1 s to serve again, with no client-visible errors). A replica that is stopped or killed manually (`docker stop`, `docker kill`, `docker compose stop`) is **not** restarted, because Docker treats that as intentional; an operator has to start it. Either way the other replica keeps serving, well under the 60 s bound.
+  - Performance does not need two replicas. 400 peak writes/s fits one Node process, so the second replica is justified by Resilience and by Scalability (NFR4), not by load.
+  - It demonstrates the stateless-compute property that scale-out relies on: for 10x, add replicas and re-tune, with no architecture change.
+  - Compose gives a single declarative file for the whole stack, which serves FR1.
+- **Considered:**
+  - **Docker Compose, 2 replicas, nginx (chosen).**
+    - Advantages: survives a single app-process or container failure with no operator action; proves the app tier is stateless, so NFR4 is credible; nginx is a well-known, inspectable component; no cloud dependency, which matches the target environment.
+    - Disadvantages: one more moving part (nginx) to configure, log and monitor; two replicas mean per-replica in-process state, so there must be none beyond counters (see D5, D2).
+  - Single container with a restart policy: simplest, but one instance and no demonstration of scale-out. Rejected.
+  - VM plus systemd: not reproducible without more tooling (hurts FR1). Rejected.
+  - Cloud ECS/Kubernetes with a managed LB: real HA, but over-sized and excluded by the target environment. Rejected.
+- **Tradeoff:**
+  - Accepted: the host, nginx and Postgres remain single points of failure. A replica that is stopped or killed manually stays down until an operator starts it.
+  - Given up: (1) **Host-level high availability.** If the machine, the nginx container or the Postgres container is lost, service stops. This is also the NFR3 gap recorded in D3. (2) **Simplicity of a single process.** One container would be easier to run and debug. Two replicas plus a proxy add operational surface for protection against only one failure class.
+- **Revisit when (DRAFT):** Host-level availability becomes a requirement (a target above what one host gives, see the Phase 2 SLA decision), or measured load exceeds what two replicas on one host serve, or a replica must be restarted automatically after a manual stop.
+  - *Deferred, carried over from the original log:* a second host and a managed or cloud load balancer (not planned in Phase 1; infrastructure as code, see D4); autoscaling; sticky sessions (not needed while there is no real-time channel; real-time is Phase 2).
+
+---
+
+## D2. Storage type, engine and read-side caching
+
+**Affects:** FR3, NFR1, NFR2, NFR4. **Status:** approved.
+
+- **Choice:**
+  - **Primary storage:** PostgreSQL (relational).
+  - **Read-side caching:** none. Invalidation policy: not applicable, since there is no cache.
+  - Document table: one row per document with `id`, `title`, `content`, `created_at`, `updated_at` and `version` (D2b). An index on `updated_at` supports the newest-first list.
+  - Phase 0 JSON files in `data/` are **not** migrated: there is no real Phase 0 data worth keeping. The new system starts with an empty database, and the old files stay on disk, unused.
+- **Why:**
+  - With two replicas, only a shared database provides atomic writes visible to both (FR3). File-per-document on a volume cannot give two processes safe concurrent access.
+  - Postgres gives atomic, durable row writes, which removes the Phase 0 corrupt-file and partial-write failures.
+  - NFR2: 400 peak writes/s at MVP and 4,000 at 10x are within one Postgres node's range.
+  - NFR1: reads are indexed lookups, and the list is one query. A p95 under 200 ms has large margin at 1,000 concurrent users.
+  - NFR4: the storage tier does not need replacing at 10x. 100 GB in year 1 fits one disk.
+  - No cache, for three reasons: no measured need at this scale; an in-process cache would go stale across two replicas; a shared cache adds invalidation logic and a Consistency risk, and Consistency outranks Maintainability.
+- **Considered:**
+  - **PostgreSQL, no cache (chosen).**
+    - Advantages: ACID writes and one source of truth shared by all replicas; handles the sized load with headroom; query support for the document list; strong tooling for backup (D3) and health checks (D5).
+    - Disadvantages: a database server to run, configure, back up and secure; the Phase 0 "just files" simplicity is lost; every read hits the database.
+  - MongoDB: matches the document shape, but the entity is flat and the engine gives no gain. Rejected.
+  - JSON on a mounted volume: not safe with two replicas and does not fix FR3. Rejected.
+  - Redis with persistence: weaker durability and awkward listing. Rejected.
+- **Tradeoff:**
+  - Accepted: extra server to run; no cache headroom; documents created with Phase 0 (local JSON files) are not carried over.
+  - Given up: (1) **Cache-driven read headroom.** There is no fast path if reads grow past what the database serves directly; adding a cache later is a new decision. (2) **Zero-infrastructure simplicity** of local JSON files (also a Maintainability cost).
+- **Revisit when (DRAFT):** Measured read latency approaches the NFR1 limit (p95 near 200 ms) or database CPU saturates on reads, or the data outgrows one node (about the 100 GB year-1 figure and beyond), or a requirement for version history appears.
+  - *Deferred, carried over from the original log:* read cache (Redis/CDN) and its invalidation policy, only if measurements justify it (a later phase); storage abstraction, repository and service layers (Phase 3; Phase 1 uses the driver directly in route handlers, as the worksheet requires); version history and its storage growth (not requested in any phase); pagination of the list (not requested; revisit if the list grows); connection pool tuning and indexing beyond `updated_at` (re-tuning work at 10x).
+
+---
+
+## D2b. Concurrency control
+
+**Affects:** FR3 (also Consistency in the ranking). **Status:** approved.
+
+- **Choice:** Optimistic concurrency, detection only:
+  - A `version` integer column. It starts at 1 on create and increases by 1 on every successful write.
+  - `version` is **required** on `PUT /api/docs/:id`. A request without it is rejected with 400.
+  - The update is a single atomic conditional write: it applies only if the stored version equals the client's version.
+  - On a version mismatch the server returns **409**, and the body carries **only the current version**.
+  - Detection only. There is no merge, and no content is returned in the 409.
+- **Why:**
+  - FR3 says concurrent writes do not silently lose content. Last-write-wins loses content silently, which fails Acceptance Criterion 3. Optimistic versioning makes the loss explicit: the losing writer is told.
+  - Requiring the version closes the loophole where a client omits it and silently overwrites. A rule with a bypass would not satisfy FR3.
+  - A conditional write in Postgres is atomic across both replicas, which is why D2 selected a database.
+  - Consistency ranks fourth and Performance first. A version check is one extra predicate on an indexed row, so there is negligible read or write cost.
+- **Considered:**
+  - **Optimistic `version`, required, detection only (chosen).**
+    - Advantages: no silent loss, every lost write is signaled; no locks held between requests, so no impact on write throughput (NFR2); small contract change, easy to test with two concurrent requests (Acceptance Criterion 3).
+    - Disadvantages: the Phase 0 contract changes, so the frontend must send the version it last read and handle 409 (a change to a stable contract and a Phase 0 client, approved here); returning only the version means the client cannot show the winning text from the 409 alone; a user whose save is rejected has no automatic path to recover their text unless the client keeps it; the `beforeunload` keepalive flush can now hit a 409 with no one to see it.
+  - Atomic update with last-write-wins: no contract change, but silent loss; fails FR3. Rejected.
+  - Row locks: serializes writers but still last-write-wins. Rejected.
+  - Optional version: leaves a silent-loss bypass. Rejected.
+- **Tradeoff:**
+  - Accepted: detection only. Resolving a conflict is not attempted in this phase.
+  - Given up: (1) **Automatic conflict resolution.** There is no merge, so the loser has to act manually. (2) **Backward compatibility** with Phase 0 clients, since a missing version is rejected.
+- **Revisit when (DRAFT):** Phase 2 introduces real-time sync (this is the explicit trigger: conflicts become frequent and a merge or a different conflict-resolution model is needed), or users report lost work after 409s.
+  - *Phase 2 status:* triggered and reviewed. The version/409 is kept as the persistence guard under the conflict model in P2-D3b (no merge).
+  - *Deferred, carried over from the original log:* conflict handling and merging, real-time sync and cross-tab updates (Phase 2); a good user experience for 409 (showing the current text, retry; Phase 2). In Phase 1 the editor needs only a minimal, explicit response so the failure is not silent.
+
+---
+
+## D3. State vs compute placement
+
+**Affects:** FR2, NFR3. **Status:** approved.
+
+- **Choice:**
+  - **Where state lives:** the Postgres container, on a Docker **named volume**.
+  - **Where compute runs:** stateless app containers (two replicas) and nginx, on the same host.
+  - **What makes state outlast compute:** the named volume mount. Destroying and recreating any container, or the whole Compose stack, leaves the volume and its data in place.
+  - **Recovery when compute is lost:**
+    - *App process crashes:* automatic. nginx stops sending to the failed replica and Docker's restart policy brings the container back (measured about 1 s to serve again, with no client-visible errors). Within NFR3's 60 s.
+    - *App container stopped or killed manually* (`docker stop`, `docker kill`, `docker compose stop`): **not restarted**. Docker treats it as intentional, so an operator has to start it. The other replica keeps serving in the meantime.
+    - *App process hung:* also not restarted. nginx routes around it after the proxy timeout (the first request waits up to 5 s, then succeeds on the other replica), and an operator restarts it. This is the confirmed meaning of NFR3: service recovery, not capacity recovery.
+    - *Host lost:* **manual** restore from a scheduled `pg_dump` onto a new host. This **does not meet 60 s** and is documented as an accepted gap. **This path exists only if the operator keeps copies of the dumps off the machine.** Dumps are written to a configurable backup directory on the host (`BACKUP_DIR`). If the host or its disk is lost, dumps that exist only there are lost with it. Copying them off the host is a manual, documented operator step in Phase 1.
+- **Why:**
+  - FR2 (state survives recreation of the runtime) is met directly by the volume boundary, and is testable by destroying and rebuilding the runtime (Acceptance Criterion 2).
+  - NFR3 is met for the likely failures (a crashing or hung replica: the other one keeps serving) and explicitly not met for host loss. The gap is recorded, not hidden.
+  - A named volume is portable, avoids host permission problems, and is managed by Docker.
+  - Dumps are the only protection against disk or host loss, and they protect only if they live somewhere that survives the host. Phase 1 does not automate off-host copying, so the host-loss recovery claim depends on an operator step (see Tradeoff).
+- **Considered:**
+  - **Named volume plus scheduled `pg_dump` (chosen).**
+    - Advantages: state and compute are separated by one clear boundary; recovery for the common failure is automatic; backups with `pg_dump` are simple and restorable on any host.
+    - Disadvantages: the volume lives on the host's disk, so disk or host loss loses the data since the last backup; restore is a manual procedure; the data loss window equals the backup interval (RPO is the schedule); off-host protection depends on the operator copying dumps away, and if they do not, host or disk loss loses both the volume and the dumps.
+  - Managed database: cost and provider dependency, excluded by the target environment. Rejected.
+  - Bind mount: fragile host paths and permissions. Rejected.
+  - Streaming replica with automatic failover: would close the gap, but is beyond Phase 1. Rejected.
+- **Tradeoff:**
+  - Accepted: host-loss recovery is manual, does not meet 60 s, is documented, and is possible only if the operator keeps dump copies off the machine.
+  - Given up: (1) **Host-loss recovery time.** NFR3 is not met for loss of the whole host. (2) **Zero data loss.** Anything written after the last scheduled dump is lost if the disk is lost, and everything is lost if the dumps were never copied off the host.
+- **Revisit when (DRAFT):** A real deployment holds data whose loss since the last hourly dump is unacceptable, or an availability target above what manual host recovery can meet is chosen (Phase 2 SLA decision), or a managed database is adopted.
+  - *Deferred, carried over from the original log:* replication, standby and automatic failover (closes the host-loss gap; a later phase if required); point-in-time recovery and continuous archiving; automated off-host backup copying (for example rclone or object storage; in Phase 1 the operator copies dumps off the host manually); backup interval and retention values (set in the spec, see item 4).
+
+---
+
+## D4. Reproducibility mechanism
+
+**Affects:** FR1, NFR5. **Status:** approved.
+
+- **Choice:** **Docker Compose + Dockerfile + README.**
+  - A Dockerfile builds the app image.
+  - One Compose file defines app (2 replicas), nginx and Postgres with its volume.
+  - A README documents the procedure from a fresh `git clone` to a working instance.
+- **Why:**
+  - FR1: one Compose file and one documented command make deployment reproducible and removes the undocumented manual steps (Problem 2).
+  - NFR5: from a fresh clone to a running stack in under 10 minutes. Image pulls and the build dominate the time, and no cloud provisioning is involved.
+  - It matches the target environment: one machine, no cloud.
+  - Maintainability ranks last, but a single declarative file keeps the cost low anyway.
+- **Considered:**
+  - **Compose + Dockerfile + README (chosen).**
+    - Advantages: one command brings up the whole stack, including the database; the environment is identical on any Docker host, which helps onboarding and disk-loss recovery; few concepts for a single developer to keep in mind.
+    - Disadvantages: single host only; the first build and image pull need network access and time; the procedure itself must be tested (see Acceptance Criterion 1).
+  - Terraform/Pulumi/CDK: provisions cloud machines, which are excluded. Rejected.
+  - Ansible/Chef/Puppet: heavier than needed for one host. Rejected.
+  - Shell scripts plus README: cheap, but drift-prone. Rejected.
+- **Tradeoff:** Given up: (1) **Machine provisioning.** The host and Docker must already exist; the procedure begins from a machine with Docker. (2) **Multi-environment management.** There is no staging or production separation in Phase 1.
+- **Revisit when (DRAFT):** More than one person deploys, or a second environment (staging/production) or a second host is needed. The original log lists what changes at 15 developers vs 1 (carried over): CI builds and tests images on every change; a container registry holds versioned images, instead of each person building locally; per-environment configuration and secrets handling; infrastructure as code (Terraform or similar) for shared environments; ownership of the deployment procedure moves from one person to a team.
+  - *Deferred, carried over from the original log:* infrastructure as code and cloud provisioning, a registry, CI/CD pipelines (not in Phase 1; cloud provisioning is explicitly out, CI at the 15-developer point); secrets management and per-environment config; multi-host deployment.
+
+---
+
+## D5. Observability baseline
+
+**Affects:** FR4, NFR3. **Status:** approved.
+
+- **Choice:**
+  - **Logging:** structured JSON to stdout, one line per request (for example method, path, status, duration).
+  - **Health:** `GET /healthz` runs a `SELECT 1` against Postgres with a timeout of about 1 second. It returns **200** when it succeeds and **503** when storage is unreachable or the timeout is exceeded.
+  - **Metrics:** in-process counters and a `GET /metrics` endpoint, exposing **request count, error count and overall p95 latency**.
+- **Why:**
+  - FR4: an operator needs the system state without reading raw logs. `/healthz` and `/metrics` provide that, and Acceptance Criterion 4 requires the health signal to detect storage unavailability. A process-alive-only check would fail it.
+  - NFR3: `/healthz` does not restart anything. Docker's restart policy ignores health status; it reacts only to a container whose process exits (see D1, D3). nginx's passive checks (see D1) react to failed real requests, not to `/healthz`. What `/healthz` gives NFR3 is detection: an operator, and Docker's own health status (`docker compose ps`, startup ordering, `--wait`), can see which replica is unhealthy without reading logs.
+  - The health check ties to D2, so a replica that cannot reach Postgres reports unhealthy (503) instead of looking fine.
+  - The 1 second timeout keeps the check fast and bounded.
+  - JSON logs are machine-parseable, which is a minimum basis for later tooling at almost no cost.
+  - Counters are minimal and add negligible overhead, which suits Performance first.
+- **Considered:**
+  - **JSON logs + `/healthz` + `/metrics` (chosen).**
+    - Advantages: cheap, with no external services; health reflects the real dependency (storage); enough numbers to see the load, error rate and tail latency.
+    - Disadvantages: metrics are **per replica**, so a request to `/metrics` shows one replica's counters and the numbers are not aggregated across the stack unless each replica is queried separately; counters reset on restart; one overall p95 hides slow individual routes; no history and no alerting, so a person has to look.
+  - Third-party monitoring (Sentry, Datadog), a metrics collection server, tracing: excluded by the worksheet constraint for Phase 1 and deferred to Phase 2 (see Revisit when).
+- **Tradeoff:** Given up: (1) **Per-route and per-status breakdowns, and p50.** Only overall p95, count and error count are exposed. (2) **Aggregated, historical, alerting observability.** Nothing watches or stores the numbers.
+- **Revisit when (DRAFT):** **Phase 2, per the original log.** This is the baseline that the Phase 2 monitoring decision builds on.
+  - *Phase 2 status:* triggered. P2-D4 adds Prometheus, Alertmanager and Grafana; JSON logs, `/healthz` and the JSON `/metrics` are kept unchanged.
+  - *Explicitly deferred to Phase 2, carried over from the original log:* third-party monitoring services (Sentry, Datadog), per the worksheet constraint; a metrics collection server, dashboards, alerting rules; distributed tracing and log aggregation; per-route metrics and finer latency percentiles; aggregated metrics across replicas (also depends on how replicas are scraped).
+
+---
+
+## Spec-step choices (Phase 1)
+
+These implementation-level choices were made while turning D1-D5 into `phase1-spec.md`. Each choice was approved by the Software Architect. The original table had one cell per item, so the Choice text and any reason it stated are carried over as written. Where the original gave no reason, no alternatives or no tradeoff for an item, the **Why** or **Tradeoff** line below was written by the agent and is marked **(DRAFT)**; Considered says only what was recorded.
+
+### Item 1. Editor behavior on 409 (D2b): **1B**
+- **Choice:** On 409 autosave stops, the user's text stays in the textarea, and a banner offers "Copy my text" and "Reload (discard mine)". Before each PUT (including the unload flush) the unsent text is kept in `localStorage` and cleared only after a 200. On the next page load a differing draft is offered for restore.
+- **Why:** Nothing is retried or overwritten automatically, because that would break FR3.
+- **Considered:** Only option 1B is recorded in the original log; the alternatives weighed are not recorded. (Not reconstructed here.)
+- **Tradeoff (DRAFT):** The user must act manually after a conflict (see D2b: no automatic conflict resolution). The draft lives only in that browser's `localStorage`.
+- **Revisit when (DRAFT):** Phase 2 real-time sync replaces the 409 banner flow, or users lose drafts because `localStorage` is unavailable or cleared.
+  - *Phase 2 status:* the banner flow is kept. The draft is now written on every input event (P2-D3b rule R4), and a 503 shows a quiet retry status instead of an alert (P2-S3).
+  - *Later detail (from `phase1-handoff.md`, 1d):* draft keys are per tab (`collabdocs:draft:<id>:<tabId>`); Restore starts an ordinary autosave about 1 s later using the current version; only the newest leftover draft is offered (Restore removes the document's other drafts, Discard removes all of them).
+
+### Item 2. nginx failure detection (D1): **2B**
+- **Choice:** Passive checks only (open-source nginx has no active checks), plus a Docker healthcheck per replica for visibility and startup ordering.
+- **Why:** NFR3 means service recovery: a crashed or hung replica is covered by the other replica within 60 s; restoring a hung replica needs an operator.
+- **Considered:** Only 2B is recorded in the original log. The reason passive-only was chosen is that open-source nginx has no active checks.
+- **Tradeoff (DRAFT):** A hung replica is routed around, not restarted; an operator is needed to restore it.
+- **Revisit when (DRAFT):** Automatic restart of hung or manually stopped replicas becomes a requirement, or the proxy is replaced by one with active health checks.
+
+### Item 3. Per-replica metrics (D5): **3C**
+- **Choice:** Two explicitly named services, `app1` and `app2`; nginx exposes `/_replica/app1/...` and `/_replica/app2/...`. The operator sums the two replicas by hand.
+- **Why:** No new component is needed.
+- **Considered:** Only 3C is recorded in the original log.
+- **Tradeoff (DRAFT):** Metrics are not aggregated; the operator sums by hand (see D5).
+- **Revisit when (DRAFT):** The replica count grows beyond what hand-summing supports, or a metrics collection system is adopted in Phase 2.
+  - *Phase 2 status:* triggered. Prometheus scrapes the replicas directly (P2-D4); the `/_replica` paths stay, and gain `/socket.io/` for tests (P2-D3).
+
+### Item 4. Backups (D3): **4C**
+- **Choice:** Hourly `pg_dump`, keeping the 24 newest hourly and 7 newest daily dumps, run by a `backup` Compose service into a bind-mounted `BACKUP_DIR`. Copying dumps off the host is a manual operator step.
+- **Why (DRAFT):** Implements D3's backup mechanism (the interval and retention values were deferred by D3 to the spec).
+- **Considered:** Only 4C is recorded in the original log.
+- **Tradeoff (DRAFT):** The data loss window is up to one hour (the interval); off-host copying is manual (see D3).
+- **Revisit when (DRAFT):** An RPO below one hour is required, or off-host copying is automated.
+
+### Item 5. 409 body (D2b): **5A**
+- **Choice:** `{ "error": "Version conflict", "currentVersion": n }`, with no content. A missing or invalid `version` is a 400.
+- **Why (DRAFT):** Matches D2b (409 returns only the current version, detection only).
+- **Considered:** Only 5A is recorded in the original log.
+- **Tradeoff (DRAFT):** The client cannot show the winning text from the 409 alone (see D2b).
+- **Revisit when (DRAFT):** Phase 2 conflict handling needs the winning content in the response.
+
+### Item 6. Migration of Phase 0 data (D2): **Removed (was 6A)**
+- **Choice:** No migration. Approved as 6A (a one-off import script), then removed by the Software Architect before it was built. The system starts with an empty database.
+- **Why:** There is no real Phase 0 data worth migrating.
+- **Considered:** 6A, a one-off import script (weighed, approved, then removed).
+- **Tradeoff (DRAFT):** Phase 0 documents are not carried over (see D2 Tradeoff).
+- **Revisit when (DRAFT):** Real Phase 0 data that must be kept turns up.
+
+### Item 7. Tests (all acceptance criteria): **7A**
+- **Choice:** Node's built-in `node:test`, no test dependencies. API tests against the running stack, destructive stack tests run last on an isolated Compose project.
+- **Why (DRAFT):** No test dependencies to maintain; every acceptance criterion needs an automated test.
+- **Considered:** Only 7A is recorded in the original log.
+- **Tradeoff (DRAFT):** Only what `node:test` provides; no external test framework features.
+- **Revisit when (DRAFT):** The suite needs features `node:test` lacks, or CI is introduced (see D4).
+  - *Phase 2 status:* revised by P2-S2: `socket.io-client` is added as a devDependency; `node:test` stays the runner.
+
+### Item 8. Schema bootstrap (D2): **8C**
+- **Choice:** A one-shot `schema` Compose service applies numbered SQL migrations under an advisory lock before the apps start.
+- **Why (DRAFT):** Schema is applied exactly once, before either replica starts, even when replicas start concurrently.
+- **Considered:** Only 8C is recorded in the original log.
+- **Tradeoff (DRAFT):** One more Compose service; the apps depend on it completing.
+- **Revisit when (DRAFT):** A migration tool is adopted, or schema changes need to run without a stack restart.
+
+### Item 9. Backup healthcheck (D3, 4C; added in 1e): **`backup.sh --check` as a script mode**
+- **Choice:** The `backup` service healthcheck runs `scripts/backup.sh --check` instead of an inline command in `docker-compose.yml`. Healthy means the newest hourly dump is younger than 2 x `BACKUP_INTERVAL_SECONDS`; Docker only reports this and restarts nothing.
+- **Why:** Testability of the stale-dump case outweighs the extra mode and the file-naming coupling. An inline YAML one-liner could not be run directly by a test, while the script mode is tested for no dump, a fresh dump, a stale dump and a different interval.
+- **Considered:** An inline YAML one-liner in `docker-compose.yml` (rejected: not directly testable).
+- **Tradeoff:** The dump file naming (`collabdocs-*.dump`, sortable timestamps) is relied on in two places, the dump and prune code and `--check`, so a rename must update both. One more mode to document.
+- **Revisit when (DRAFT):** The dump file naming changes, or alerting beyond Docker health status is added.
+
+### 1e operations choices: **A1, B1, C1**
+- **Choice:**
+  - A1: the `backup` container runs as `BACKUP_UID:BACKUP_GID` so dumps on the host belong to the operator (1000 is only a default; the README tells the operator to set both from `id -u` and `id -g`).
+  - B1: a failed dump is logged and retried at the next interval, and the healthcheck reports staleness (detection only, no restart).
+  - C1: restore with `pg_restore --clean --if-exists --no-owner` into the database the `schema` service already prepared.
+- **Why (DRAFT):** A1: dumps on the host belong to the operator instead of root. B1: consistent with the detection-only stance of D5 and item 9. C1: restores into the database the `schema` service already prepared.
+- **Considered:** Only A1, B1 and C1 are recorded in the original log; the other options of each letter are not.
+- **Tradeoff (DRAFT):** The operator must set `BACKUP_UID` and `BACKUP_GID`; a failed dump is only visible in `docker compose ps` and the logs (no alerting).
+- **Revisit when (DRAFT):** Alerting is added (Phase 2 monitoring), or the deployment is not Linux (the `id -u` / `id -g` and bind-mount ownership assumptions).
+
+---
+
+## Phase 1 summary table
+
+| # | Decision | Chosen | Main driver | Accepted gap |
+|---|---|---|---|---|
+| D1 | Compute | Docker Compose, 2 app replicas, nginx | Resilience > Maintainability; NFR3 | Host, nginx and Postgres are single points of failure |
+| D2 | Storage | PostgreSQL, no cache | FR3 atomic writes shared by 2 replicas; NFR1, NFR2, NFR4 | Extra server; no cache headroom |
+| D2b | Concurrency | Optimistic `version`, required on PUT, 409 returns current version, no merge | FR3 | No merge; Phase 0 clients break |
+| D3 | State placement | Postgres on a named volume; manual `pg_dump` restore after host loss | FR2, NFR3 | Host-loss recovery over 60 s, and only if dumps were copied off the host |
+| D4 | Reproducibility | Compose + Dockerfile + README | FR1, NFR5 | No provisioning; single host |
+| D5 | Observability | JSON logs, `/healthz` with `SELECT 1`, `/metrics` (count, errors, overall p95) | FR4, NFR3 | Per-replica metrics; no history or alerting |
+
+---
+
+# Phase 2: Off-the-shelf capabilities (identity, real-time, monitoring)
+
+**Status: plan approved; sub-phase 2a done; implementation in progress (sub-phase 2b).**
+- The **Choice** of every decision below was explicitly approved by the Software Architect on 2026-11-12, from the option analysis in `phase2-plan.md`. This includes the `diverged` reset rule and the full SHA-256 hash (checklist items 14 and 15).
+- The Phase 2 plan was approved on the same day: the target diagram (below), sub-phases 2a-2d, and the test plan in `phase2-plan.md` section 6.
+- **Why** is written from the plan's analysis.
+- **Considered, Tradeoff and Revisit when are DRAFT** until the architect confirms they can explain them.
+- The cumulative diagram at the top of this file stays as-built (Phase 0 + Phase 1). It is replaced by the as-built Phase 2 state at the end of the phase.
+
+## Context
+
+### Requirements referenced
+Phase 1 and Phase 2 reuse the same ids for different requirements. **In this section FRn/NFRn mean Phase 2**, and Phase 1 ids carry the prefix **P1-** (for example P1-FR3, no silent loss on concurrent writes).
+
+| Id | Requirement |
+|---|---|
+| FR1 | Users can register, log in and log out. All document operations require valid credentials. |
+| FR2 | Each user can access only their own documents (cross-user sharing is Phase 4). |
+| FR3 | Edits in one session propagate to other sessions viewing the same document in near real-time, without page refresh. |
+| FR4 | Application errors and operational signals are observable without reading raw container logs. |
+| NFR1 | Login latency: p95 < 200 ms at MVP scale. |
+| NFR2 | Edit-to-peer-visible latency: p95 < 500 ms. |
+| NFR3 | 5xx spike detection: an error rate of ≥ 1% over 1 minute is detectable within 5 minutes. |
+| NFR4 | Scale headroom: 10x MVP load without re-architecture (re-tuning is fine). |
+| NFR5 | Combined SLA: end-to-end availability meets the target for the chosen market (P2-D5). |
+
+Quality-attribute ranking: **Performance > Resilience > Scalability > Consistency > Maintainability.**
+
+Constraints (do not yet):
+- no abstraction around auth, real-time or monitoring libraries (Phase 3);
+- no business-rule extraction from route handlers (Phase 4);
+- no use cases, DTOs or input validators (Phase 5);
+- no multi-user sharing; one owner per document (Phase 4).
+
+Decision-file note: the worksheet asks for `phase2-decisions.md` (and AC9 names it). Per the working agreement, the single decision log is this file, so the AC9 SLA computation lives in P2-D5 below.
+
+### Sizing assumptions (approved)
+
+| Quantity | MVP | 10x (NFR4) | Year-1 target |
+|---|---|---|---|
+| Concurrent users (P1 sizing) | 1,000 | 10,000 | 100,000 |
+| Registered users (10 per concurrent) | 10,000 | 100,000 | 1,000,000 |
+| Open real-time sockets (about 1.5 sessions per concurrent user) | about 1,500 | about 15,000 | n/a |
+| Typing users at peak (20% of concurrent, ×2) | 400 | 4,000 | n/a |
+| Peak document writes/s (1 write/s per typist, unchanged from Phase 1) | 400 | 4,000 | n/a |
+
+MAU assumption: MAU = registered users (an upper bound). Two scenarios:
+- **S-A, plateau at 10,000 MAU.** This sizes the system (NFR1, NFR4).
+- **S-B, linear ramp from 10,000 to 1,000,000 MAU over year 1.** Month *m* has 10,000 + 90,000·(m−1) MAU, so the year sums to 6,060,000 MAU-months. This prices the vendors.
+
+### Contract changes this phase makes (approved, C1-C10)
+Stable: the document shape `{ id, title, content, version, createdAt, updatedAt }` (`ownerId` is not exposed) and the paths `GET/POST /api/docs` and `GET/PUT /api/docs/:id`.
+
+| # | Change |
+|---|---|
+| C1 | Every `/api/docs*` endpoint requires a session cookie. 401 `{ "error": "Authentication required" }`, checked before any validation; 503 `{ "error": "Storage unavailable" }` when the session lookup itself fails (order in P2-D2b). |
+| C2 | `GET /api/docs` returns only the caller's documents. |
+| C3 | Another user's document returns 404 `{ "error": "Document not found" }`, the same as a nonexistent one. |
+| C4 | New `DELETE /api/docs/:id`: owner only, 204; 404 for another user's or a missing document. |
+| C5 | New `POST /api/auth/register { email, password }`: 201 `{ id, email }` and sets the cookie; 409 when the email already exists; 400 on invalid input. |
+| C6 | New `POST /api/auth/login`: 200 `{ id, email }` and sets the cookie; generic 401 on failure. |
+| C7 | New `POST /api/auth/logout`: 204; deletes the session; clears the cookie; disconnects that session's sockets. |
+| C8 | New `GET /api/auth/me`: 200 `{ id, email }` or 401. |
+| C9 | Real-time channel at `/socket.io/` (websocket transport). Handshake: cookie + Origin; `connect_error` with `data.code` `"unauthorized"` or `"unavailable"`. Client → server: `join { docId }` (ack ok / `not_found` / `unavailable`) and `edit { docId, base, from, to, text }`. Server → client: `edit` (to room members except the sender) and `saved { docId, version, hash }`. Client rules R1-R6 (P2-D3b). |
+| C10 | New `GET /metrics/prometheus` (Prometheus text format), reachable on the internal network only. The JSON `GET /metrics` is unchanged. |
+
+---
+
+### Approved plan: target diagram (planned, not as-built)
+
+Orange = new in Phase 2. Orange dashed border = an existing component changed in Phase 2. At the end of the phase this target is checked against the code and the cumulative diagram at the top of the file is replaced with the as-built state.
+
+```mermaid
+flowchart TB
+  user([User])
+  operator([Operator])
+
+  subgraph PRES["Presentation layer: browser"]
+    login["login.html<br/>register + login<br/>vanilla JS"]
+    idx["index.html<br/>own documents list + create<br/>redirect to login on 401"]
+    doc["doc.html<br/>textarea editor, 1 s autosave<br/>409 banner, localStorage draft<br/>Socket.IO client: send and apply deltas"]
+  end
+
+  subgraph EDGE["Edge layer: Docker Compose, one host"]
+    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover<br/>/socket.io/ WebSocket upgrade, long timeout<br/>/_replica/app1|app2 paths"]
+  end
+
+  subgraph APP["Application layer: 2 stateless replicas, Node 22"]
+    app1["app1<br/>Express 4: REST API + static files<br/>auth: register, login, logout, sessions<br/>owner check on every document route<br/>Socket.IO server, one room per document<br/>/healthz, /metrics, /metrics/prometheus"]
+    app2["app2<br/>same image as app1"]
+  end
+
+  subgraph DATA["Data layer"]
+    pg[("PostgreSQL 16<br/>documents + owner_id, version<br/>users, sessions<br/>named volume pgdata")]
+    redis[("Redis 7<br/>pub/sub only, no persistence<br/>Socket.IO adapter")]
+  end
+
+  subgraph OPS["Operations"]
+    schema["schema (one-shot)<br/>numbered SQL migrations<br/>advisory lock"]
+    backup["backup<br/>hourly pg_dump<br/>24 hourly + 7 daily"]
+    dumps[/"BACKUP_DIR<br/>host bind mount"/]
+    prom["Prometheus<br/>scrapes both replicas every 15 s<br/>5xx rate rule, replica down rule"]
+    am["Alertmanager<br/>alert notification"]
+    graf["Grafana<br/>requests, errors, latency dashboards"]
+  end
+
+  user --> login
+  user --> idx
+  user --> doc
+  login -- "HTTP: /api/auth/*, sets session cookie" --> nginx
+  idx -- "HTTP + cookie: GET/POST /api/docs" --> nginx
+  doc -- "HTTP + cookie: GET/PUT /api/docs/:id<br/>PUT requires version, 409 on conflict" --> nginx
+  doc -- "WebSocket + cookie: Socket.IO<br/>join, edit deltas, saved" --> nginx
+  nginx -- "HTTP and WebSocket, load-balanced" --> app1
+  nginx -- "HTTP and WebSocket, load-balanced" --> app2
+  app1 -- "SQL via pg pool" --> pg
+  app2 -- "SQL via pg pool" --> pg
+  app1 -- "publish / subscribe per document room" --> redis
+  app2 -- "publish / subscribe per document room" --> redis
+  schema -- "SQL DDL at start" --> pg
+  backup -- "pg_dump" --> pg
+  backup -- "writes dump files" --> dumps
+  prom -- "HTTP scrape /metrics/prometheus" --> app1
+  prom -- "HTTP scrape /metrics/prometheus" --> app2
+  prom -- "firing alerts" --> am
+  graf -- "PromQL queries" --> prom
+  operator --> graf
+  operator --> am
+
+  classDef p0 fill:#e8f0fe,stroke:#4a6fa5,color:#000
+  classDef p1 fill:#e6f4ea,stroke:#3b7d4f,color:#000
+  classDef p2 fill:#fde8d7,stroke:#c0612b,color:#000
+  classDef p2chg fill:#e6f4ea,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  classDef p0chg fill:#e8f0fe,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  class login,redis,prom,am,graf,operator p2
+  class nginx,app1,app2,pg p2chg
+  class idx,doc p0chg
+  class schema,backup,dumps p1
+```
+
+Legend:
+- **New:** `login.html`, Redis, Prometheus, Alertmanager, Grafana, Operator.
+- **Changed:** nginx (WebSocket location, limits, optional login rate limit), app1/app2 (auth, ownership, Socket.IO, Prometheus metrics), Postgres (users, sessions, `owner_id`), `index.html`/`doc.html` (401 redirect, socket client).
+- The `schema` service also gains migration `002` (content change only, not marked).
+
+### Approved plan: sub-phases
+1. **2a Identity and ownership:** migration 002, auth endpoints, cookie session, ownership on all document routes, `login.html`, Phase 1 test updates. AC1, AC2, AC4, AC8 (api).
+2. **2b Real-time:** Socket.IO, Redis, nginx WebSocket location, deltas and `saved`, `doc.html` socket client (R1-R6, including R4), the P2-S3 "retrying" UX for 503. AC3, AC5, AC6, failover/reconnect, degraded Redis.
+3. **2c Monitoring:** `/metrics/prometheus`, Prometheus, Alertmanager, Grafana, rules and their tests. AC7.
+4. **2d Verification and documentation:** full suite from a clean checkout, load test with logins (NFR1), SLA test (AC9), `sessions` data excluded from backups (P2-S6), as-built diagram, summary and handoff.
+
+Sub-phase 2a was completed and approved on 2026-11-12 (P2-S5, P2-S6).
+
+Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or more automated tests per acceptance criterion).
+
+---
+
+## P2-D1. Market hypothesis
+
+**Affects:** P2-D2, P2-D4, P2-D5 (NFR5). **Status:** Choice approved.
+
+- **Choice:** **B2C** (individuals, freemium). **Not optimized for:** SSO and compliance audits.
+- **Why:**
+  - CollabDocs targets individuals (students, writers, freelancers) with a free tier and a low-priced paid tier. Deals are per-user and tiny, and there is no sales cycle.
+  - One multi-tenant cloud deployment and self-serve email/password signup match that shape. The compliance posture is privacy basics only, with no SOC 2 or FedRAMP.
+  - The ~99.5% B2C availability target is the only one the approved single-host architecture (P1-D1, P1-D3) meets: 99.85%, or 99.75% strict, see P2-D5. So Phase 2 needs no re-architecture.
+  - The approved sizing (bursty, high-MAU, low revenue per user) is a B2C shape.
+- **Considered (DRAFT):**
+  - **B2C (chosen).**
+    - Advantages: no sales cycle; custom email/password auth is sufficient; the SLA target is met on one host; consistent with the Phase 1 sizing.
+    - Disadvantages: low ARPU ($0-5/user/month), so per-MAU vendor costs dominate; direct competition with free incumbents.
+  - **B2B SMB teams** (self-serve, $8-15/seat/month, sales cycle of days to weeks).
+    - Advantages: real revenue per seat; fits Phase 4 sharing.
+    - Disadvantages: the ~99.9% target is missed by the current architecture (99.85%), and closing it needs a second host plus HA Postgres (re-architecture); SSO and SOC 2 are requested early.
+    - One of the three planning perspectives preferred this market.
+  - **B2G.**
+    - Advantages: large contracts.
+    - Disadvantages: 6-18 month sales cycles; FedRAMP or equivalent audits; on-prem or data-residency deployment; a ~99.95%+ target. Not credible for one developer.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Enterprise identity and compliance** (SSO/SAML/SCIM, audit trails, SOC 2).
+  2. **Revenue per user.** The product must be cheap to run per MAU, which pushes every other Phase 2 choice toward $0-license components.
+- **Revisit when (DRAFT):** paying teams, not individuals, become the main revenue, or a customer asks for SSO, a compliance audit, or an SLA above 99.5%. That reopens P2-D2 (toward WorkOS), P2-D4 and P2-D5 (the two architectural changes listed there).
+
+---
+
+## P2-D2. Authentication: provider, credential form, password hashing
+
+**Affects:** FR1, FR2, NFR1, P2-D1. **Status:** Choice approved.
+
+- **Choice:**
+  - **Provider:** custom (own `users` and `sessions` tables in Postgres, own endpoints C5-C8).
+  - **Credential form:** an opaque server session.
+    - A random 32-byte token goes in an `HttpOnly; SameSite=Lax` cookie.
+    - Only its SHA-256 hash is stored, in `sessions`, with a fixed expiry.
+    - Logout deletes the row.
+  - **Password hashing:** `scrypt` from `node:crypto`, async API only (no new dependency).
+- **Why:**
+  - **NFR1 math.** One scrypt hash ≈ 50 ms plus one indexed DB read ≈ 1-2 ms gives a login of ≈ 50-85 ms of server time. That is about 2x margin to 200 ms, and measurable locally.
+    - Login rate at MVP: 1,000 users with 30-minute sessions ≈ 0.6 logins/s; a ×10 burst ≈ 6/s; at 10x scale ≈ 60/s.
+    - 60/s × ~70 ms ≈ 4.2 core-seconds per second, against 2 replicas × 4 libuv threads = 8. About 52% utilization, so re-tuning, not re-architecture (NFR4).
+  - A hosted login (Auth0 or WorkOS) needs 2-3 WAN round trips (≈ 300-600 ms), so NFR1 is hard to meet and impossible to test offline.
+  - **1-year cost** (worksheet price model):
+    - Auth0: S-A ≈ $600-900; S-B ≈ $119,400-179,100 (5,970,000 billable MAU-months × $0.02-0.03).
+    - WorkOS: $0 in both scenarios.
+    - Custom: ≈ $2,400 in both (8 h build + 2 h/month upkeep = 32 h × an assumed $75/h; $0 license, no new infrastructure).
+    - Under B2C ARPU (P2-D1), the Auth0 ramp is unaffordable.
+  - **P2-D5:** in-app auth adds no availability factor. A vendor adds ×0.999.
+  - **Testability:** every acceptance criterion needs an automated test that runs from a clean checkout. A hosted provider needs a tenant and secrets that a clean checkout does not have.
+  - **Opaque session vs JWT:** logout really revokes (FR1), and both replicas share sessions through Postgres, so the app tier stays stateless (P1-D1). The cost is one indexed PK read per request, about 1 ms, which is ≈ 400 reads/s at MVP and ≈ 4,000/s at 10x, inside P1-D2's sized range.
+  - **scrypt vs bcrypt:** built into Node, async, memory-hard, and keeps the no-new-dependency posture of P1 item 7A.
+- **Considered (DRAFT):**
+  - **Provider:**
+    - **Custom (chosen).** Advantages: NFR1 met with margin; no SLA factor; offline-testable; fits the course goal. Disadvantages: every security flaw is ours; no MFA or social login; about 32 h/year of labor.
+    - **Auth0.** Advantages: mature; MFA, social login and breach detection included; the vendor carries the liability. Disadvantages: cost explodes on the ramp; WAN dependency on login (NFR1); ×0.999 in P2-D5; not offline-testable.
+    - **WorkOS.** Advantages: $0 at our MAU; SSO-ready for a B2B move. Disadvantages: the same NFR1, SLA and offline-test problems as Auth0; lock-in of user records.
+  - **Credential form:**
+    - **Opaque server session (chosen).** See Why.
+    - **JWT in an HttpOnly cookie.** Advantages: no DB hit per request (<0.1 ms verify). Disadvantages: logout cannot revoke before expiry without a denylist (which is a DB lookup again); a signing key to manage and rotate.
+    - **Bearer token in `localStorage`.** Readable by any XSS. Rejected.
+  - **Hashing:**
+    - **scrypt (chosen).**
+    - **bcrypt.** Advantages: the worksheet's named option, equally valid. Disadvantages: a native addon in the Alpine build.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Managed security:** patching, breach response and breached-password detection are ours.
+  2. **MFA, social login and SSO** for free.
+  3. About 1 ms per request for the session lookup.
+- **Revisit when (DRAFT):** P2-D1 moves to B2B (SSO requested, so WorkOS), MFA becomes a requirement, a security incident occurs, or session lookups show in database CPU at 10x (then a cache, or a short-lived JWT plus a refresh token).
+
+---
+
+## P2-D2b. Authentication: security rules and status order
+
+**Affects:** FR1, FR2, AC2, AC4, AC7. **Status:** Choice approved.
+
+- **Choice:**
+  - **Responses:**
+    - **401** `{ "error": "Authentication required" }` for a missing, invalid or expired session on every document endpoint and on the real-time handshake.
+    - **404** (not 403) for another user's document.
+    - A **generic 401** "Invalid email or password" on a failed login.
+    - **409** on a duplicate email at registration (C5).
+  - **CSRF:** `SameSite=Lax` cookie, and write endpoints accept only `application/json`.
+  - **Brute force:** nginx `limit_req` on `/api/auth/login` and `/api/auth/register`.
+  - **TLS: recorded as a known gap.** The stack serves plain HTTP, so in a real deployment cookies travel unencrypted. TLS termination is not built in Phase 2.
+  - **Status order on every document request** (the socket handshake uses the same order, with `connect_error` codes `"unauthorized"` / `"unavailable"`):
+    1. No cookie, or a token of the wrong format → **401**, without touching the database.
+    2. The session lookup throws (database unreachable or timed out) → **503** `{ "error": "Storage unavailable" }`.
+    3. The lookup succeeds but finds no valid session → **401**.
+    4. Then validation (400), the ownership-filtered query (404), the version check (409), and storage errors inside the handler (503).
+- **Why:**
+  - AC2 asks for a "clear, distinguishable failure". 401 is distinct from 400, 404, 409 and 503, and it comes before validation, so it reveals nothing about ids or bodies.
+  - 404 for another user's document does not confirm that the id exists (AC4).
+  - The status order prevents a database outage from looking like a logout. A 503 keeps the user's text and session in the browser, while a 401 sends them to login. It also keeps AC7 meaningful: authenticated traffic during a database outage produces 5xx, not 4xx.
+  - The duplicate-email 409 accepts an enumeration risk for B2C signup UX, mitigated by the rate limit.
+- **Considered (DRAFT):**
+  - 403 for another user's document. Rejected: it confirms existence.
+  - 401 on any session failure, including the database being down. Rejected: an outage would look like a logout and AC7 would see 4xx instead of 5xx.
+  - A generic 202 "check your email" on registration (no enumeration). Rejected: there is no email delivery in the stack, and the UX is worse.
+  - Building TLS now. Rejected: not in the worksheet; recorded as a gap instead.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Registration privacy:** the 409 reveals that an email is registered.
+  2. **Transport security** until TLS is added.
+  3. The rate limit can slow a legitimate user behind a shared IP.
+- **Revisit when (DRAFT):** any deployment outside a trusted local machine (TLS becomes mandatory), email delivery is added (then switch registration to the non-enumerating 202), or rate-limit rejections show up for legitimate users.
+
+---
+
+## P2-D3. Real-time mechanism and cross-replica fan-out
+
+**Affects:** FR3, NFR2, NFR4, AC3, AC5, AC6. **Status:** Choice approved.
+
+- **Choice:**
+  - **Mechanism:** Socket.IO with `transports: ['websocket']` (no long-polling, so no sticky sessions), one room per document.
+  - **Fan-out:** Redis 7 pub/sub through the Socket.IO Redis adapter, with no persistence. A **soft dependency**, with these client settings:
+    - offline queue disabled;
+    - an `error` listener on both pub and sub clients;
+    - startup does not wait for Redis (the apps do not depend on Redis being healthy in Compose);
+    - the local room emit never waits for the publish;
+    - a metric `realtime_pubsub_errors_total` and an alert `RealtimeFanoutDegraded`.
+  - **nginx:** a `location /socket.io/` with HTTP/1.1 Upgrade headers and `proxy_read_timeout` ≥ 60 s; raised `worker_connections` and `worker_rlimit_nofile`; per-replica paths `/_replica/app1|app2/socket.io/` for tests.
+  - **Client:** reconnect with jittered backoff.
+- **Why:**
+  - Socket.IO gives rooms (AC6 isolation), handshake middleware (AC3), heartbeats and reconnect. At $0 and inside the app process, it adds no P2-D5 factor.
+  - The websocket-only transport keeps P1-D1's round-robin and passive failover unchanged.
+  - **Fan-out math:** 400 typists at MVP peak × ≤ 10 deltas/s = 4,000 msgs/s; at 10x, 40,000 msgs/s. With 100-200 B deltas that is 0.4-0.8 MB/s and 4-8 MB/s. One Redis node handles about 100,000 msgs/s.
+  - Postgres LISTEN/NOTIFY would put that load on the database that holds the writes; NOTIFY serializes at commit.
+  - The soft-dependency settings mean a Redis outage degrades only cross-replica live updates. Persistence and same-replica peers keep working (Resilience, ranked second).
+  - **NFR4 sketch:** at 10x (about 15,000 sockets, 40,000 delta msgs/s, 4,000 writes/s) we add stateless app replicas behind nginx. Each holds a few thousand sockets at about 50 KB each, and no stickiness is needed. nginx descriptor limits are raised (two per socket). Fan-out moves to the sharded Redis adapter, so each replica receives only the rooms it hosts. Persistence stays at Phase 1's 4,000 writes/s on one Postgres. All of this is re-tuning, not re-architecture.
+- **Considered (DRAFT):**
+  - **Mechanism:**
+    - **Socket.IO, websocket transport only (chosen).** Disadvantages: its own protocol on top of WebSocket (library lock-in); tests need `socket.io-client`.
+    - **Pusher / Ably.** Advantages: managed SLA, global edge. Disadvantages: ≈ $588+/year; ×0.999 in P2-D5; lock-in; a WAN hop on every edit; not offline-testable.
+    - **Raw WebSocket (`ws`).** Advantages: plain protocol; Node's built-in client can test it with no test dependency. Disadvantages: rooms, heartbeats, reconnect, handshake auth and fan-out are ours to build (worksheet: ~40 h).
+  - **Fan-out:**
+    - **Redis pub/sub (chosen).** Disadvantages: one more container and a new single point of failure for cross-replica delivery.
+    - **Postgres LISTEN/NOTIFY.** Advantages: no new container. Disadvantages: real-time load on the critical database; commit serialization at 10x.
+    - **nginx consistent hash on the document id** (no fan-out). Advantages: no new component. Disadvantages: after a failover or recovery, two sessions on one document can land on different replicas and silently stop seeing each other.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Protocol neutrality:** only Socket.IO clients can join.
+  2. **A single-container data tier:** Redis is a new component to run.
+  3. **Cross-replica live updates during a Redis outage** (accepted degradation, detected by the alert).
+- **Revisit when (DRAFT):** one Redis node passes about 50% CPU (move to the sharded adapter or Redis Cluster); the availability target needs a replicated or managed Redis; non-browser clients need the channel; or `stack/realtime-redis-degraded.test.js` cannot be made to pass (then Redis counts as a hard dependency in P2-D5).
+
+---
+
+## P2-D3b. Conflict model, save cadence and payload
+
+**Affects:** FR3, NFR2, NFR4, P1-FR3, AC5. **Status:** Choice approved. Revisits P1-D2b; the version/409 is kept.
+
+- **Choice:**
+  - **NFR2 clock:** from the input event in session A to the textarea update in session B.
+  - **Conflict model: "live apply on matching base; divergence detected; first save wins, second save gets 409".** There is no merge, and the P1-D2b conditional write remains the persistence guard.
+  - **Cadence: decoupled.** Local edits are broadcast as deltas throttled to 100 ms over the socket. Persistence stays the REST PUT on the existing 1 s debounce (P0-5, unchanged).
+  - **Payload:** `edit { docId, base, from, to, text }`, where `base` is the hash of the sender's whole text before the delta. After each successful PUT the server emits `saved { docId, version, hash }`, where `hash` is the hash of the stored content.
+  - **Client rules R1-R6.** Per-session state: `text`, `version`, `localDirty` (set only by local input), `diverged`, `lineage` (text hashes held since the session's last own input or save, grown only through R1).
+    - **R1:** apply a remote delta only if `base == hash(text)` and the session is neither dirty nor diverged.
+    - **R2:** a GET may replace the text only when the session is not dirty.
+    - **R3:** a base mismatch while dirty sets `diverged`. The session stops applying remote deltas, shows a non-blocking notice, and keeps its autosave. A base mismatch while clean triggers an R2 resync.
+    - **R4:** the `localStorage` draft is written on every local input event. It is removed only after a 200 whose content equals the current text.
+    - **R5:** the conditional PUT is the only arbiter. The second writer gets 409 and the P1 banner, and its text stays in the textarea and the draft.
+    - **R6:** adopt `saved { v, h }` only if the session is not dirty, not diverged, and `h ∈ lineage`. Otherwise ignore it and keep `version`.
+  - **`diverged` resets only** when the session knows the stored base of its text exactly:
+    1. its own PUT returns 200 (`version` from the response, `lineage = {hash(sent text)}`; `localDirty` stays set if input arrived after the PUT was sent);
+    2. a GET replaces its text ("Reload" after a 409, a page load, or a clean-session resync, including after a socket reconnect).
+    R6 is not a reset trigger (it requires `diverged == false`). While the 409 banner shows, the session stays diverged until Reload.
+  - **Hash:** full SHA-256 of the UTF-8 text (64 hex characters) for both `base` and `saved.hash`, on client and server. `lineage` is capped at the 256 most recent hashes. No collision handling is built: "SHA-256 collisions do not occur" is an accepted assumption.
+- **Why:**
+  - **NFR2 math:** throttle ≤ 100 ms + client → nginx → app ≈ 5-50 ms + Redis ≈ 1 ms + app → peer ≈ 5-50 ms ≈ 110-200 ms. About 2.5x margin to 500 ms.
+    - The 1 s debounce alone would take 2x the budget, and while someone types continuously it never fires at all.
+  - **Write-load math** (400 typists at MVP peak, 4,000 at 10x):
+    - persisting every keystroke would be 2,000 / 20,000 writes/s;
+    - a 250 ms save throttle would be 1,600 / 16,000;
+    - decoupling keeps the validated Phase 1 figures of 400 / 4,000 (NFR4).
+  - **Payload math:** full-content broadcasts would be 4,000 msgs/s × 20 KB = 80 MB/s at MVP and 800 MB/s at 10x. Deltas are 0.4-0.8 MB/s and 4-8 MB/s.
+  - **Conflict model:** one owner per document (FR2) means peers are the same user's other tabs or devices, so real collisions are rare. Consistency ranks fourth, so a merge engine is not justified.
+  - **P1-FR3 (no silent loss) still holds end to end:**
+    - R1-R3 never replace a session's unsent input.
+    - R4 keeps that input in a draft.
+    - R5 makes the loser explicit.
+    - R6 closes the remaining hole: a session can hold the stored version only through its own 200, a GET, or R6, and each of these guarantees its text equals, or descends from, the stored text at that version. So a successful PUT can never drop stored text the session has not seen.
+  - **Hash length:** a collision in R6 would be a silent overwrite, so the hash is chosen to make collisions impractical instead of handled. Even 64 bits would give about one false match per 57,000 years at 10x (40,000 checks/s against at most 256 lineage entries); 256 bits costs only +48 B per message (≈ 0.2 MB/s at MVP, ≈ 2 MB/s at 10x) and well under 1 ms per 20 KB hash.
+  - **Invariant:** every text a tab shows is stored, or its own unsent input (in its draft, and after a 409 in its banner), or a clean mirror of another session's unsent input (in that session's draft).
+- **Considered (DRAFT):**
+  - **The chosen model.** Advantages: P1-FR3 holds; Phase 1 conflict tests keep their meaning; smallest change.
+  - **Pure LWW (drop the required version).** Advantages: simplest. Disadvantages: silent loss; breaks P1-FR3. Rejected.
+  - **CRDT (e.g. Yjs).** Advantages: true merge; distributable. Disadvantages: the stored content becomes a binary CRDT state, which changes the document shape and the version mechanism; 20-40 h of work.
+  - **OT.** Disadvantages: needs a single sequencer per document across replicas; the most complex option.
+  - **Cadence alternatives:** persist every keystroke, or persist with a 250 ms throttle and broadcast after the commit (a single write path, simpler, one perspective's preference). Both break the Phase 1 write sizing (see Why). Keeping the 1 s debounce as the only path breaks NFR2.
+  - **A 2 s persistence debounce** (the worksheet's example). It halves writes, but changes the Phase 1 UI timing and its tests, and with decoupling it does not affect NFR2.
+  - The earlier label "LWW live view" was dropped as inaccurate. Nothing in this model lets the last writer win silently.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Automatic merge:** the losing session merges by hand ("Copy my text", "Reload", paste).
+  2. **A consistent live view during a collision:** the two sessions show different text until the user resolves it.
+  3. **Spurious 409s:** if both sessions edit within the same ~1 s save window, even one after the other, one can get a 409 although its text already contains the other's edit.
+  4. **A single write path:** live text runs up to about 1 s ahead of stored text. If every session crashes, the last second exists only in the drafts.
+- **Revisit when (DRAFT):** Phase 4 sharing brings multiple editors per document (collisions become normal, so CRDT); measured NFR2 p95 approaches 500 ms; the divergence or 409 rate shows users hitting collisions often; or the hash is ever truncated for bandwidth (then PUT must also carry the base hash and the server must check it).
+
+---
+
+## P2-D3c. Real-time channel authentication
+
+**Affects:** FR1, FR2, AC3, AC4, AC6. **Status:** Choice approved.
+
+- **Choice:** the session cookie on the WebSocket handshake.
+  - The server validates the session (the same lookup and status order as P2-D2b) and checks `Origin` against an allowlist.
+  - On `join { docId }` it checks ownership before adding the socket to room `doc:<id>`.
+  - On logout it disconnects that session's sockets on every replica (via Redis).
+  - The client redirects to login on `"unauthorized"` and reconnects with jittered backoff on `"unavailable"`, because Socket.IO does not reconnect by itself after a middleware rejection.
+- **Why:**
+  - Same-origin, so the browser sends the cookie on the upgrade automatically, with no token handling in JavaScript.
+  - The Origin check blocks cross-site WebSocket hijacking.
+  - The ownership check on join enforces FR2 on the channel and gives AC6 its isolation.
+  - Disconnect on logout stops a long-lived socket from outliving its credential.
+- **Considered (DRAFT):**
+  - **Cookie on the handshake (chosen).** Disadvantages: same-origin only.
+  - **A token in the handshake query or auth payload.** The query lands in nginx access logs, and the payload needs a token readable by JavaScript (XSS exposure). Rejected.
+  - **A short-lived ticket** (REST issues it, the socket redeems it). Advantages: works cross-origin. Disadvantages: an extra endpoint and state, not needed while same-origin.
+- **Tradeoff (DRAFT):** Given up: **cross-origin and non-browser clients** on the channel.
+- **Revisit when (DRAFT):** a separate origin or a native client needs the channel.
+
+---
+
+## P2-D4. Monitoring
+
+**Affects:** FR4, NFR3, AC7, P2-D1. **Status:** Choice approved. Builds on P1-D5 and closes the revisit trigger of P1 item 3C.
+
+- **Choice:**
+  - **Self-hosted Prometheus + Alertmanager + Grafana** (three new containers, $0 license).
+  - Prometheus scrapes `app1` and `app2` directly on the Compose network every 15 s.
+  - Alert rules:
+    - `HighErrorRate`: `sum(rate(http_requests_total{status=~"5.."}[1m])) / sum(rate(http_requests_total[1m])) >= 0.01` for 1 minute;
+    - `ReplicaDown`: `up == 0`;
+    - `RealtimeFanoutDegraded` (P2-D3).
+  - Grafana dashboards: requests, errors and latency by route and status.
+  - Metrics contract: the Phase 1 JSON `GET /metrics` is **kept unchanged**. A new `GET /metrics/prometheus` (via `prom-client`), reachable on the internal network only, exposes:
+    - `http_requests_total{method,route,status}`;
+    - a request-duration histogram;
+    - `app_errors_total{kind}`;
+    - `ws_connections`;
+    - `auth_logins_total{result}`;
+    - a login-duration histogram;
+    - `realtime_pubsub_errors_total`.
+- **Why:**
+  - **NFR3 math:** scrape ≤ 15 s + 1 min window + 1 min `for` + ≤ 15 s evaluation ≈ 2.5 minutes, under 5 minutes. The rule computes a rate (a numerator and a denominator) over both replicas, which NFR3 needs.
+    - `rate()` handles the counter resets on restart that P1-D5 listed as a weakness.
+  - FR4 and AC7: errors are visible as Grafana panels and Alertmanager alerts, not in raw logs.
+  - **Team size 1:** standard, declarative rules (unit-testable with `promtool`) beat custom alerting code.
+  - **P2-D1 (B2C):** a $0 license fits low revenue per user. Fully offline-testable from a clean checkout.
+  - Keeping the JSON `/metrics` leaves the Phase 1 observability tests unchanged in meaning (AC8).
+- **Considered (DRAFT):**
+  - **Build basic** (JSON logs + `/metrics`, manual reading; $0, no new containers). Disadvantages: lifetime per-replica counters and no watcher, so NFR3 is met only if someone happens to look.
+  - **Build basic, extended** (sliding-window counters + a custom watcher container; detection ≈ 75 s). Advantages: one container, $0. Disadvantages: custom alerting code to own and test; no history or dashboards.
+  - **Sentry** (free 5K events/month; $26/month for 50K; errors only). Disadvantages: no request denominator, so it cannot evaluate "≥ 1%"; 1% of 400 req/s = 4 errors/s uses up 5,000 events in about 21 minutes; our 503s are handled responses and would need explicit capture; not offline-testable. Advantages: the best stack traces and grouping.
+  - **Datadog** (≈ $15-30/host/month, so $180-360/year for one host). Advantages: full metrics, monitors and APM. Disadvantages: account and API key; not offline-testable; lock-in; cost grows per host at 10x.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Error grouping and stack traces** (Sentry's strength); error details stay in the JSON logs.
+  2. **Monitoring that survives host loss:** the monitoring stack runs on the same host it watches.
+  3. **Edge-level 5xx counting:** nginx-generated 502/504 are not in the app metrics. Partly covered by `ReplicaDown`; full counting from nginx logs is deferred.
+- **Revisit when (DRAFT):** there is more than one host (monitoring must move off the app host); a support case needs stack traces (add Sentry for errors only); or the market moves to B2B (paging and on-call).
+
+---
+
+## P2-D5. Combined SLA
+
+**Affects:** NFR5, AC9. **Status:** Choice (computation method and conclusion) approved.
+
+- **Choice:**
+  - Availability = App × DB × Auth × Real-time, with the worksheet baselines: app 99.9%, managed PostgreSQL 99.95%, Auth0/WorkOS 99.9%, Pusher/Ably 99.9%.
+  - Components inside the app process count as 1.0: custom auth (P2-D2) and Socket.IO (P2-D3, bounded by the app).
+  - Redis counts as 1.0 under the soft-dependency reading, and as 0.999 under the strict reading.
+  - **Conclusion:** 99.85% (Redis soft) ≥ the B2C target of 99.5%, so **the target is met**. The 99.85% figure may be quoted only once `stack/realtime-redis-degraded.test.js` passes. The strict 99.75% is always shown alongside, and also meets the target.
+
+| Combination | Product | Availability | Downtime/yr | B2C 99.5% (43.8 h) | B2B 99.9% (8.76 h) | B2G 99.95% (4.38 h) |
+|---|---|---|---|---|---|---|
+| **Chosen, Redis soft:** custom auth + Socket.IO | 0.999 × 0.9995 | **99.85%** | 13.1 h | met | missed | missed |
+| **Chosen, Redis strict** | 0.999 × 0.9995 × 0.999 | **99.75%** | 21.9 h | met | missed | missed |
+| WorkOS or Auth0 + Socket.IO (not chosen) | 0.999 × 0.9995 × 0.999 | 99.75% | 21.9 h | met | missed | missed |
+| Auth0 + Pusher (not chosen) | 0.999 × 0.9995 × 0.999 × 0.999 | 99.65% | 30.7 h | met | missed | missed |
+
+- **Why:**
+  - The worksheet's model with the components actually chosen. Downtime per year = (1 − A) × 8,760 h.
+  - Showing both Redis readings keeps the conclusion honest until the degraded-Redis test proves the soft reading.
+  - **Honesty notes:**
+    1. The 99.95% DB baseline is for *managed* Postgres. Ours is a self-hosted container on the same host.
+    2. The two app replicas share one host and one nginx, so they are not independent.
+    The real ceiling is single-host availability. These figures are the worksheet's model, not a measurement.
+  - **Gap analysis (informative for B2C, required if P2-D1 changes):** App × DB alone (99.85%) is below B2B's 99.9%. Two architectural changes would close it:
+    1. **App tier on two hosts or zones behind a redundant or managed load balancer.** App availability becomes 1 − 0.001² ≈ 99.9999%.
+    2. **Managed Postgres with an HA standby** (≈ 99.99%).
+    Together: ≈ 99.99%, which meets B2B. With an external auth vendor at 0.999, the result drops to 99.89% and still misses B2B. That is a further argument for in-app auth.
+- **Considered (DRAFT):**
+  - Counting Socket.IO as its own 0.999 factor next to the app. Rejected: it runs in the same process, so its failures are the app's failures, and multiplying would count the same failure twice.
+  - Quoting only the soft figure. Rejected: it is not proven until the degraded-Redis test passes.
+- **Tradeoff (DRAFT):** Given up: a conclusion that holds for B2B or B2G. The architecture meets only the B2C target.
+- **Revisit when (DRAFT):** P2-D1 changes market; any component moves outside the app process (vendor auth, managed real-time); the degraded-Redis test fails (then quote 99.75% only); or measured availability falls below the computed figure.
+
+---
+
+## Spec-step choices (Phase 2)
+
+Each choice was approved by the Software Architect. Considered, Tradeoff and Revisit when are DRAFT.
+
+### P2-S1. Ownerless documents at migration
+- **Choice:** migration `002` adds `users`, `sessions` and `documents.owner_id` (NOT NULL, FK, index on `(owner_id, updated_at DESC)`). It **deletes** existing rows that have no owner.
+- **Why:** there is no real data (consistent with P1 item 6), hourly backups exist, and a NOT NULL owner keeps FR2 free of an ownerless class of documents.
+- **Considered (DRAFT):** assign existing rows to a bootstrap user (keeps the rows, but creates an artificial account); a nullable `owner_id` (leaves ownerless documents that FR2 cannot cover).
+- **Tradeoff (DRAFT):** documents created before Phase 2 are lost unless restored from a pre-migration dump.
+- **Revisit when (DRAFT):** real pre-Phase-2 data that must be kept turns up.
+
+### P2-S2. Test tooling
+- **Choice:** `socket.io-client` as a devDependency (**revises P1 item 7A**, "no test dependencies"). `promtool` runs from the `prom/prometheus` image, with no host install.
+- **Why:** AC3, AC5 and AC6 need a real Socket.IO client. Speaking the protocol by hand would test our own reimplementation instead of the library. `promtool` is the standard way to unit-test alert rules (AC7, NFR3).
+- **Considered (DRAFT):** a hand-written Engine.IO client in the tests (no dependency, but fragile); `promtool` on the host (an extra install step for a clean checkout).
+- **Tradeoff (DRAFT):** the zero-test-dependency rule from Phase 1; one image pull for `promtool`.
+- **Revisit when (DRAFT):** the real-time mechanism changes, or CI provides the tools.
+
+### P2-S3. `doc.html` presentation of a 503 (changes Phase 1 behavior)
+- **Choice:** a quiet inline status "Storage unavailable, retrying" with jittered backoff retries of the same PUT and version, replacing the Phase 1 `alert('Save failed (503)')`. It clears on success. A 409 during a retry goes to the normal banner. A 503 is never treated as a logout.
+- **Why:** with auth depending on the database (P2-D2b), a database outage now also affects session checks. A blocking alert per failed save would interrupt typing, while retries keep the user writing, with the text protected by the draft (R4).
+- **Considered (DRAFT):** keep the Phase 1 alert with no retry (no change, but blocking and manual).
+- **Tradeoff (DRAFT):** a less prominent failure signal; the user may not notice a long outage until the status is read. The Phase 1 UI-contract assertion about the alert changes (marked as an intentional regression).
+- **Revisit when (DRAFT):** users miss long outages, or retries add measurable load during an outage.
+
+### P2-S4. Base diagram label fix
+- **Choice:** the nginx label in the cumulative diagram now reads "host HTTP_PORT to :80" (Compose maps host `HTTP_PORT` to container port 80).
+- **Why:** the previous label ":80 to HTTP_PORT" read in the wrong direction.
+
+### P2-S5. Sub-phase 2a implementation choices (A1-A8)
+Approved by the Software Architect at the end of sub-phase 2a. They refine P2-D2 and P2-D2b; several came from the independent security review of 2a. The Tradeoff lines of A1, A3 and A4 were stated by the architect; the other Tradeoff, Considered and Revisit when lines are DRAFT.
+
+- **A1. Login rate limit**
+  - **Choice:** nginx `limit_req` keyed on the client address: 10 requests/s, burst 50, answer 429 `{ "error": "Too many requests" }`. It covers `/api/auth/login` and `/api/auth/register` on the main path and on `/_replica/app1|app2`, matched case-insensitively and with an optional trailing slash.
+  - **Why:** P2-D2b brute-force rule; the variant matching closes the bypass found in the security review.
+  - **Considered (DRAFT):** a per-account limit in the app (stops distributed guessing on one account, but needs state in Postgres and is business logic, Phase 4); no limit (rejected by P2-D2b).
+  - **Tradeoff:** the limit is keyed on the client address, so users behind one shared address share one budget, and an attacker spread over many addresses is not slowed.
+  - **Revisit when (DRAFT):** legitimate users get 429s, or distributed guessing on one account is observed.
+- **A2. JSON-only writes, including logout**
+  - **Choice:** a POST or PUT without `application/json` gets 415, on document writes, register, login and logout. The UI logout sends `{}`.
+  - **Why:** P2-D2b CSRF rule. A cross-site HTML form cannot send `application/json`, so it cannot log a user out (security review finding 4).
+  - **Tradeoff (DRAFT):** simple clients must always send a JSON body, even an empty one.
+  - **Revisit when (DRAFT):** CSRF tokens are introduced, or a non-browser client needs plain form posts.
+- **A3. Password and email rules**
+  - **Choice:** passwords of 8-200 characters; emails must be ASCII and are stored lower-case; a login with a password over 200 characters gets the generic 401 without hashing.
+  - **Why:** JavaScript's and Postgres's lower-casing agree only for ASCII, so uniqueness cannot be split between two spellings; the length cap bounds the scrypt cost of one request.
+  - **Tradeoff:** non-ASCII (internationalized) email addresses are not supported.
+  - **Revisit when (DRAFT):** users with internationalized addresses need accounts (then normalize in one place, for example the database, with a defined Unicode rule).
+- **A4. Session lifetime and cleanup**
+  - **Choice:** sessions expire after **7 days** (cookie `Max-Age` and `expires_at`). Expired rows are deleted only when the same user logs in again; there is no cleanup job.
+  - **Why:** 7 days matches the B2C "stay signed in" expectation (P2-D1); cleanup on login needs no extra process.
+  - **Tradeoff:** expired sessions are not cleaned until the same user logs in again, so rows of users who never return stay in the table (they are never accepted, only stored).
+  - **Revisit when (DRAFT):** the `sessions` table grows enough to show in index size or backup size, or a shorter or sliding expiry is required.
+- **A5. Exact-path routing**
+  - **Choice:** Express strict and case-sensitive routing: `/api/auth/login/` or `/API/DOCS` answer 404 instead of reaching a route.
+  - **Why:** together with A1, no spelling of an auth path reaches the app without passing the rate limit (security review finding 1).
+  - **Tradeoff (DRAFT):** clients that add a trailing slash get 404.
+  - **Revisit when (DRAFT):** a client needs path variants (then normalize in nginx with redirects).
+- **A6. Invalid input answers**
+  - **Choice:** the body is parsed only after the session check. Malformed JSON gets 400 `{ "error": "Invalid JSON body" }`, an oversized body 413, an unexpected error 500, all as JSON. `NODE_ENV=production` is set in the image.
+  - **Why:** keeps the P2-D2b order (401 before validation) and never returns an HTML stack trace (security review finding 3).
+  - **Tradeoff (DRAFT):** less detail in error answers when debugging.
+  - **Revisit when (DRAFT):** Phase 5 introduces DTOs and validators.
+- **A7. Logout when the database is down**
+  - **Choice:** the server clears the cookie first, then answers 503 if the session row cannot be deleted; `index.html` warns that the session may stay valid on the server until it expires.
+  - **Why:** the browser is logged out in every case, and the user is told honestly that server-side revocation did not happen (security review finding 5).
+  - **Tradeoff (DRAFT):** a copied token stays valid until expiry if logout happened during an outage.
+  - **Revisit when (DRAFT):** revocation must be guaranteed (then a retry queue or a denylist).
+- **A8. Duplicate session cookies**
+  - **Choice:** a request carrying more than one `sid` cookie gets 401.
+  - **Why:** a planted second cookie (for example from a sibling subdomain) cannot choose which session is used.
+  - **Tradeoff (DRAFT):** a browser that somehow holds two `sid` cookies must log in again.
+  - **Revisit when (DRAFT):** the cookie name or scope changes.
+
+### P2-S6. Items moved or deferred at the end of 2a (A9)
+Approved by the Software Architect at the end of sub-phase 2a.
+- **Sessions table excluded from backups, built in 2d.** `pg_dump` will skip the data of `sessions` (`--exclude-table-data`). A restore then logs everyone out, and the dumps never hold valid session tokens (they store hashes only, but a stolen dump should not keep sessions alive). Tradeoff (DRAFT): every restore forces a new login.
+- **R4 (draft written on every input) and the P2-S3 "retrying" UX move to 2b,** together with the other `doc.html` changes.
+- **`COOKIE_SECURE` stays unset** in `docker-compose.yml`, because the stack serves plain HTTP (TLS is a known gap, P2-D2b) and a `Secure` cookie would never be sent back. Revisit when TLS is added: set it together with TLS.
+
+---
+
+## Phase 2 summary table
+
+| # | Decision | Chosen | Main driver | Accepted gap |
+|---|---|---|---|---|
+| P2-D1 | Market | B2C | NFR5 met on one host; self-serve shape | No SSO or compliance; low ARPU |
+| P2-D2 | Auth | Custom, opaque PG session, scrypt | NFR1 (≈ 50-85 ms), cost, offline tests, no SLA factor | Security is ours; no MFA or SSO |
+| P2-D2b | Auth rules | 401 / 404 / generic login 401 / 409 duplicate; SameSite + JSON; rate limit; 401-503-401 order | AC2, AC4, AC7 | No TLS (known gap); email enumeration on signup |
+| P2-S5 | 2a details | Rate limit per address; JSON-only writes; ASCII emails; 7-day sessions; exact paths; JSON errors | P2-D2b, security review | Shared-address users share a budget; no non-ASCII emails; expired sessions linger until the user's next login |
+| P2-D3 | Real-time | Socket.IO websocket-only, Redis pub/sub (soft) | NFR2, NFR4, AC3, AC6 | Library lock-in; cross-replica updates lost while Redis is down |
+| P2-D3b | Conflict and cadence | Live apply on matching base; first save wins; R1-R6; deltas every 100 ms; 1 s persistence | NFR2 (≈ 110-200 ms), P1 write sizing, P1-FR3 | No merge; spurious 409s on near-simultaneous edits |
+| P2-D3c | Channel auth | Cookie + Origin + ownership on join; disconnect on logout | AC3, AC4, AC6 | Same-origin browser clients only |
+| P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min), offline tests | No stack traces; monitoring dies with the host |
+| P2-D5 | SLA | 99.85% (soft) / 99.75% (strict) vs 99.5% | NFR5, AC9 | Misses B2B and B2G; model, not measurement |

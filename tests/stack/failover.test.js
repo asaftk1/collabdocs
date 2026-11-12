@@ -9,6 +9,9 @@ const client = api(baseUrl);
 // A replica is up when its /healthz answers 200 (the process runs and the database answers).
 const replicaUp = (name) => async () => (await status(baseUrl + '/_replica/' + name + '/healthz')) === 200;
 
+// Phase 2: document reads need the session cookie of `client` (one user for this file).
+const signedIn = async () => ({ headers: { cookie: await client.cookie() } });
+
 // Background GET traffic through nginx. Always call stop(), also when an assertion fails.
 function startTraffic(path) {
   const stats = { total: 0, failed: 0, maxMs: 0, codes: {} };
@@ -16,7 +19,7 @@ function startTraffic(path) {
   const loop = (async () => {
     while (running) {
       const t = Date.now();
-      const code = await status(baseUrl + path);
+      const code = await status(baseUrl + path, await signedIn());
       stats.total++;
       stats.codes[code] = (stats.codes[code] || 0) + 1;
       if (code !== 200) {
@@ -124,7 +127,7 @@ test('hung replica (paused): the first requests wait for the proxy timeout, then
     const codes = [];
     for (let i = 0; i < 6; i++) {
       const t = Date.now();
-      codes.push(await status(baseUrl + '/api/docs/' + doc.id));
+      codes.push(await status(baseUrl + '/api/docs/' + doc.id, await signedIn()));
       latencies.push(Date.now() - t);
     }
     console.log('hung, first requests: codes ' + JSON.stringify(codes) + ' latencies ' + JSON.stringify(latencies));
@@ -136,7 +139,7 @@ test('hung replica (paused): the first requests wait for the proxy timeout, then
     // After the 10 s failure window, nginx probes the hung replica once more.
     await sleep(11000);
     const t = Date.now();
-    assert.equal(await status(baseUrl + '/api/docs/' + doc.id), 200);
+    assert.equal(await status(baseUrl + '/api/docs/' + doc.id, await signedIn()), 200);
     console.log('hung, re-probe request took ' + (Date.now() - t) + ' ms');
     assert.ok(Date.now() - t < 6500);
   } finally {

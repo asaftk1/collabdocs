@@ -52,7 +52,7 @@ const compose = (args, options) => run('docker', ['compose', ...args], { env, ..
 
 const agent = new http.Agent({ keepAlive: true, maxSockets: 1000 });
 
-function request(method, urlPath, body) {
+function request(method, urlPath, body, cookie) {
   return new Promise((resolve) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const started = performance.now();
@@ -71,7 +71,10 @@ function request(method, urlPath, body) {
         path: urlPath,
         agent,
         timeout: REQUEST_TIMEOUT_MS,
-        headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}
+        headers: {
+          ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}),
+          ...(cookie ? { cookie } : {})
+        }
       },
       (res) => {
         const chunks = [];
@@ -83,7 +86,7 @@ function request(method, urlPath, body) {
           } catch (err) {
             // non-JSON body
           }
-          finish({ status: res.statusCode, json });
+          finish({ status: res.statusCode, json, setCookie: String(res.headers['set-cookie'] || '') });
         });
         res.on('error', (err) => finish({ status: 0, error: err.code || err.message }));
       }
@@ -140,9 +143,22 @@ async function runLoad(vus) {
   const users = [];
   for (let i = 0; i < vus; i++) {
     const replica = replicas[i % 2];
-    const created = await request('POST', `/_replica/${replica}/api/docs`, { title: `load-${vus}-${i}` });
+    // Phase 2: each VU is its own user, registered during setup (not measured). The nginx auth rate
+    // limit answers 429 to a fast registration burst; that is waited out here.
+    let registered;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      registered = await request('POST', `/_replica/${replica}/api/auth/register`, {
+        email: `load-${vus}-${i}-${process.pid}-${Date.now()}@test.example`,
+        password: 'load test password'
+      });
+      if (registered.status !== 429) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.equal(registered.status, 201, 'registering the user of VU ' + i);
+    const cookie = /sid=[0-9a-f]{64}/.exec(registered.setCookie || '')[0];
+    const created = await request('POST', `/_replica/${replica}/api/docs`, { title: `load-${vus}-${i}` }, cookie);
     assert.equal(created.status, 201, 'creating the document of VU ' + i);
-    users.push({ i, replica, id: created.json.id, version: created.json.version, writes: 0, inFlight: false });
+    users.push({ i, replica, cookie, id: created.json.id, version: created.json.version, writes: 0, inFlight: false });
   }
 
   // Requests are recorded with their send time (ms since t0) and completion order.
@@ -182,7 +198,7 @@ async function runLoad(vus) {
     const sentAt = performance.now() - t0;
     u.writes++;
     track(
-      request('PUT', `/_replica/${u.replica}/api/docs/${u.id}`, { content: content(u.i, u.writes), version: u.version }).then((res) => {
+      request('PUT', `/_replica/${u.replica}/api/docs/${u.id}`, { content: content(u.i, u.writes), version: u.version }, u.cookie).then((res) => {
         u.inFlight = false;
         if (res.status === 200) {
           u.version = res.json.version;
@@ -199,7 +215,7 @@ async function runLoad(vus) {
     schedule(() => readTick(u, k + 1), (k + 1) * GET_EVERY_MS + (u.i / vus) * GET_EVERY_MS);
     const sentAt = performance.now() - t0;
     track(
-      request('GET', `/_replica/${u.replica}/api/docs/${u.id}`).then((res) => {
+      request('GET', `/_replica/${u.replica}/api/docs/${u.id}`, undefined, u.cookie).then((res) => {
         records.push({ kind: 'GET', replica: u.replica, sentAt, ms: res.ms, status: res.status, error: res.error });
       })
     );

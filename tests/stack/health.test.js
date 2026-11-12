@@ -21,6 +21,7 @@ test('/healthz is 200 when healthy, 503 within 3 s when the database stops, 200 
     assert.equal(await dockerHealth('app1'), 'healthy');
     assert.equal(await dockerHealth('app2'), 'healthy');
     const restartsBefore = [await restarts('app1'), await restarts('app2')];
+    await client.cookie(); // Phase 2: sign in while the database is up (signing in needs it)
 
     // Storage lost.
     await compose(['stop', 'db']);

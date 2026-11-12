@@ -93,7 +93,9 @@ async function openEditor(docId, options = {}) {
   let holding = false;
   const alerts = [];
   const copied = [];
-  const log = { reloads: 0 };
+  const log = { reloads: 0, navigations: [] };
+
+  const cookiePromise = options.cookie !== undefined ? Promise.resolve(options.cookie) : client.cookie();
 
   function trackedFetch(url, opts = {}) {
     const method = opts.method || 'GET';
@@ -103,8 +105,12 @@ async function openEditor(docId, options = {}) {
       keepalive: !!opts.keepalive,
       body: opts.body ? JSON.parse(opts.body) : null
     });
+    // A browser sends the session cookie on same-origin requests by itself; this harness adds it.
+    // options.cookie: a fixed cookie (null = signed out); default: the test process's shared user.
     const run = () => {
-      const p = fetch(client.base + url, opts);
+      const p = cookiePromise.then((cookie) =>
+        fetch(client.base + url, { ...opts, headers: { ...(opts.headers || {}), ...(cookie ? { cookie } : {}) } })
+      );
       pending.add(p);
       const done = () => pending.delete(p);
       p.then(done, done);
@@ -126,7 +132,13 @@ async function openEditor(docId, options = {}) {
       title: '',
       execCommand: () => true
     },
-    location: { search: '?id=' + docId, reload: () => { log.reloads++; } },
+    location: {
+      pathname: '/doc.html',
+      search: '?id=' + docId,
+      reload: () => { log.reloads++; },
+      set href(value) { log.navigations.push(value); },
+      get href() { return '/doc.html?id=' + docId; }
+    },
     navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
     alert: (msg) => alerts.push(msg),
     console: { error: () => {}, log: () => {} },

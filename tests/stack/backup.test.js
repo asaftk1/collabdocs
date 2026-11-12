@@ -131,6 +131,12 @@ test('the real backup service writes a startup dump that restores into a scratch
     const found = await sql('scratch', "SELECT count(*) FROM documents WHERE title LIKE '" + marker + "-%' AND version = 2");
     assert.equal(found, '5', 'the five documents written for this test are in the dump, with their versions');
     assert.ok(Number(await sql('scratch', 'SELECT count(*) FROM schema_migrations')) >= 1, 'schema_migrations is in the dump');
+    // Phase 2: the owner of the five documents is in the dump, so a restore keeps ownership.
+    assert.equal(
+      await sql('scratch', "SELECT count(DISTINCT u.id) FROM documents d JOIN users u ON u.id = d.owner_id WHERE d.title LIKE '" + marker + "-%'"),
+      '1',
+      'the documents keep their owner after a restore'
+    );
   } finally {
     await sql('postgres', 'DROP DATABASE IF EXISTS scratch').catch(() => {});
   }

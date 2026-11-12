@@ -15,6 +15,7 @@
 </head>
 <body>
   <h1>CollabDocs</h1>
+  <p id="account"><span id="who"></span> <button type="button" id="logout">Log out</button></p>
   <form id="createForm">
     <input id="title" placeholder="New document title" required>
     <button type="submit">Create</button>
@@ -24,8 +25,21 @@
   <script>
     const docList = document.getElementById('docList');
 
+    // Phase 2a: no session -> the login page, which brings the user back here.
+    function goToLogin() {
+      location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
+    }
+
     async function loadDocs() {
       const res = await fetch('/api/docs');
+      if (res.status === 401) {
+        goToLogin();
+        return;
+      }
+      if (!res.ok) {
+        docList.innerHTML = '<li>Could not load documents (' + res.status + ').</li>';
+        return;
+      }
       const docs = await res.json();
       docList.innerHTML = '';
       if (docs.length === 0) {
@@ -52,6 +66,10 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title })
       });
+      if (res.status === 401) {
+        goToLogin();
+        return;
+      }
       if (!res.ok) {
         alert((await res.json()).error);
         return;
@@ -59,6 +77,31 @@
       const doc = await res.json();
       location.href = '/doc.html?id=' + doc.id;
     });
+
+    document.getElementById('logout').addEventListener('click', async () => {
+      let res = null;
+      try {
+        res = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+      } catch (err) {
+        // reported below
+      }
+      if (!res || res.status !== 204) {
+        alert('Signed out in this browser, but the server could not end the session' +
+          (res ? ' (' + res.status + ')' : '') + '. It stays valid until it expires.');
+      }
+      goToLogin();
+    });
+
+    (async () => {
+      const res = await fetch('/api/auth/me');
+      if (res.ok) {
+        document.getElementById('who').textContent = 'Signed in as ' + (await res.json()).email;
+      }
+    })();
 
     loadDocs();
   </script>

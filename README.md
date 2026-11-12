@@ -1,6 +1,6 @@
 # CollabDocs
 
-A collaborative document editor, built in phases. This README covers the Phase 1 platform: nginx in front of two stateless app replicas, backed by PostgreSQL on a named Docker volume.
+A collaborative document editor, built in phases. This README covers the Phase 1 platform (nginx in front of two stateless app replicas, backed by PostgreSQL on a named Docker volume) and, from Phase 2, accounts and per-user documents.
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ docker compose up -d --build --wait
 ```
 <!-- deploy:end -->
 
-Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`).
+Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`). You are sent to the sign-in page: create an account there (email and a password of at least 8 characters). Each user sees only their own documents.
 
 Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only); `.env.example` leaves it empty on purpose, and `docker compose up` stops with "set POSTGRES_PASSWORD in .env" until you do. If you paste the whole block at once, it stops at that point: edit `.env`, then run the last command again.
 
@@ -54,6 +54,22 @@ http://localhost:3000/_replica/app2/api/docs
 ```
 
 `/_replica/appN/healthz` and `/_replica/appN/metrics` are routed the same way (see Health and metrics below).
+
+### Accounts and sessions (Phase 2)
+
+- Every `/api/docs` request needs the session cookie `sid` that `POST /api/auth/register` or `POST /api/auth/login` sets (`{ "email", "password" }` as JSON). Without it the answer is `401 {"error":"Authentication required"}`. If the database cannot be reached to check the session, the answer is `503 {"error":"Storage unavailable"}`, not 401.
+- `POST /api/auth/logout` ends the session on the server; `GET /api/auth/me` returns the signed-in user.
+- Another user's document answers `404`, exactly like a document that does not exist. `DELETE /api/docs/:id` deletes your own document (`204`).
+- Sessions last 7 days and are stored in Postgres, so they work on both replicas and survive restarts.
+- nginx limits `login` and `register` to 10 requests per second per client address (bursts of 50); beyond that it answers `429`.
+- **No TLS:** the stack serves plain HTTP, so cookies and passwords travel unencrypted. Run it only on a trusted machine or network until TLS is added (a recorded known gap). Set `COOKIE_SECURE=1` for the app services once it is served over HTTPS.
+
+Example with `curl`:
+
+```
+curl -c jar -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"a long password"}' http://localhost:3000/api/auth/register
+curl -b jar http://localhost:3000/api/docs
+```
 
 ### Health and metrics
 

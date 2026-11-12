@@ -164,6 +164,8 @@
           }
         } else if (res.status === 409) {
           showConflict();
+        } else if (res.status === 401) {
+          goToLogin();
         } else {
           // Phase 0 behavior for other failures: report, no retry. The draft stays.
           alert('Save failed (' + res.status + ')');
@@ -183,6 +185,13 @@
         contentEl.select();
         document.execCommand('copy');
       }
+    }
+
+    // Phase 2a: the session is gone. The unsent text is already in the draft (written before each
+    // PUT), so leaving for the login page loses nothing; the draft is offered again on return.
+    function goToLogin() {
+      leaving = true; // no "leave site?" prompt: the draft keeps the text
+      location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
     }
 
     function reloadDiscardingMine() {
@@ -252,6 +261,10 @@
         res = await fetch('/api/docs/' + id);
       } catch (err) {
         titleEl.textContent = 'Could not load document';
+        return;
+      }
+      if (res.status === 401) {
+        goToLogin();
         return;
       }
       if (res.status === 404 || res.status === 400) {

@@ -1,9 +1,14 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const { promisify } = require('util');
 const { Pool } = require('pg');
 
 const app = express();
+// Exact paths only: "/api/auth/login/" or "/API/AUTH/LOGIN" do not reach a route, so spelling
+// variants cannot slip past the nginx rate limit (security review of 2a).
+app.set('case sensitive routing', true);
+app.set('strict routing', true);
 const port = process.env.PORT || 3000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxVersion = 2147483647; // Postgres integer upper bound
@@ -114,8 +119,173 @@ app.get('/metrics', (req, res) => {
   });
 });
 
-app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+// JSON bodies are parsed per route group, after the session check (so a bad body never answers
+// before the 401 of the status order).
+const json = express.json();
+
+// ----- Phase 2a: identity (P2-D2, P2-D2b) -----
+// Opaque server sessions: a random 32-byte token in an HttpOnly cookie; only its SHA-256 hash is
+// stored in Postgres. Passwords are hashed with scrypt (async, on the libuv thread pool).
+
+const scrypt = promisify(crypto.scrypt);
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+const sessionMaxAgeSeconds = 7 * 24 * 60 * 60;
+const tokenPattern = /^[0-9a-f]{64}$/;
+// ASCII only, so JavaScript's and Postgres's lower() always agree (the users.email CHECK).
+const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const AUTH_REQUIRED = { error: 'Authentication required' };
+const STORAGE_UNAVAILABLE = { error: 'Storage unavailable' };
+// Only the cookie flag needs TLS; the stack serves plain HTTP (TLS is a recorded known gap).
+const secureCookie = process.env.COOKIE_SECURE === '1' ? '; Secure' : '';
+
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), key.toString('base64')].join('$');
+}
+
+async function verifyPassword(password, stored) {
+  const [scheme, N, r, p, salt, key] = stored.split('$');
+  if (scheme !== 'scrypt') {
+    return false;
+  }
+  const expected = Buffer.from(key, 'base64');
+  const actual = await scrypt(password, Buffer.from(salt, 'base64'), expected.length, { N: Number(N), r: Number(r), p: Number(p) });
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+// Compared against when the email is unknown, so a login takes the same time either way.
+const dummyHash = hashPassword(crypto.randomBytes(16).toString('hex'));
+
+const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
+
+// The session token from the Cookie header, or null when there is none, it is malformed, or more
+// than one sid cookie is sent (a planted second cookie must not choose the session).
+function readToken(req) {
+  const header = req.headers.cookie || '';
+  const values = [];
+  for (const part of header.split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name === 'sid') {
+      values.push(rest.join('='));
+    }
+  }
+  return values.length === 1 && tokenPattern.test(values[0]) ? values[0] : null;
+}
+
+async function startSession(res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await pool.query(
+    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
+    [sha256(token), userId, sessionMaxAgeSeconds]
+  );
+  res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds}${secureCookie}`);
+}
+
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie}`);
+}
+
+// Status order (P2-D2b): 1. no or malformed cookie -> 401 without the database;
+// 2. the session lookup fails -> 503; 3. no valid session -> 401; 4. then the route itself.
+async function requireUser(req, res, next) {
+  const token = readToken(req);
+  if (!token) {
+    return res.status(401).json(AUTH_REQUIRED);
+  }
+  let rows;
+  try {
+    ({ rows } = await pool.query(
+      'SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()',
+      [sha256(token)]
+    ));
+  } catch (err) {
+    logError('storage error', err);
+    return res.status(503).json(STORAGE_UNAVAILABLE);
+  }
+  if (rows.length === 0) {
+    return res.status(401).json(AUTH_REQUIRED);
+  }
+  req.userId = rows[0].user_id;
+  next();
+}
+
+// POST and PUT must be JSON (CSRF hardening, P2-D2b): a cross-site HTML form cannot send it.
+// This includes logout, so a cross-site form cannot log a user out.
+function requireJson(req, res, next) {
+  if ((req.method === 'POST' || req.method === 'PUT') && !req.is('application/json')) {
+    return res.status(415).json({ error: 'Content-Type must be application/json' });
+  }
+  next();
+}
+
+function credentials(body) {
+  const email = body && typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
+  const password = body && typeof body.password === 'string' ? body.password : null;
+  return { email, password };
+}
+
+app.post('/api/auth/register', requireJson, json, handle(async (req, res) => {
+  const { email, password } = credentials(req.body);
+  if (!email || !emailPattern.test(email) || email.length > 254) {
+    return res.status(400).json({ error: 'A valid email is required' });
+  }
+  if (!password || password.length < 8 || password.length > 200) {
+    return res.status(400).json({ error: 'Password must be 8 to 200 characters' });
+  }
+  const passwordHash = await hashPassword(password);
+  const { rows } = await pool.query(
+    'INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING id',
+    [crypto.randomUUID(), email, passwordHash]
+  );
+  if (rows.length === 0) {
+    return res.status(409).json({ error: 'Email already registered' });
+  }
+  await startSession(res, rows[0].id);
+  res.status(201).json({ id: rows[0].id, email });
+}));
+
+app.post('/api/auth/login', requireJson, json, handle(async (req, res) => {
+  const { email, password } = credentials(req.body);
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Email and password are required' });
+  }
+  if (password.length > 200) {
+    return res.status(401).json({ error: 'Invalid email or password' }); // never a valid password
+  }
+  const { rows } = await pool.query('SELECT id, password_hash FROM users WHERE email = $1', [email]);
+  const ok = await verifyPassword(password, rows.length ? rows[0].password_hash : await dummyHash);
+  if (!ok || rows.length === 0) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+  // Expired sessions of this user are removed here; there is no other cleanup job.
+  await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= now()', [rows[0].id]);
+  await startSession(res, rows[0].id);
+  res.json({ id: rows[0].id, email });
+}));
+
+app.post('/api/auth/logout', requireJson, handle(async (req, res) => {
+  // The browser cookie is cleared even if the server-side delete fails (then the answer is 503 and
+  // the page tells the user that the session may still be valid on the server).
+  clearSessionCookie(res);
+  const token = readToken(req);
+  if (token) {
+    await pool.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);
+  }
+  res.status(204).end();
+}));
+
+app.get('/api/auth/me', requireUser, handle(async (req, res) => {
+  const { rows } = await pool.query('SELECT id, email FROM users WHERE id = $1', [req.userId]);
+  if (rows.length === 0) {
+    return res.status(401).json(AUTH_REQUIRED);
+  }
+  res.json({ id: rows[0].id, email: rows[0].email });
+}));
+
+// Every document route needs a session, checked before any validation (C1).
+app.use('/api/docs', requireUser, requireJson, json);
 
 function toDoc(row) {
   return {
@@ -149,7 +319,8 @@ function checkId(req, res, next) {
 
 app.get('/api/docs', handle(async (req, res) => {
   const { rows } = await pool.query(
-    'SELECT id, title, updated_at FROM documents ORDER BY updated_at DESC'
+    'SELECT id, title, updated_at FROM documents WHERE owner_id = $1 ORDER BY updated_at DESC',
+    [req.userId]
   );
   res.json(rows.map((r) => ({ id: r.id, title: r.title, updatedAt: r.updated_at.toISOString() })));
 }));
@@ -160,14 +331,18 @@ app.post('/api/docs', handle(async (req, res) => {
     return res.status(400).json({ error: 'Title is required' });
   }
   const { rows } = await pool.query(
-    'INSERT INTO documents (id, title) VALUES ($1, $2) RETURNING *',
-    [crypto.randomUUID(), title]
+    'INSERT INTO documents (id, title, owner_id) VALUES ($1, $2, $3) RETURNING *',
+    [crypto.randomUUID(), title, req.userId]
   );
   res.status(201).json(toDoc(rows[0]));
 }));
 
 app.get('/api/docs/:id', checkId, handle(async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+  // Another user's document is answered exactly like a missing one (C3).
+  const { rows } = await pool.query('SELECT * FROM documents WHERE id = $1 AND owner_id = $2', [
+    req.params.id,
+    req.userId
+  ]);
   if (rows.length === 0) {
     return res.status(404).json({ error: 'Document not found' });
   }
@@ -185,21 +360,51 @@ app.put('/api/docs/:id', checkId, handle(async (req, res) => {
   if (!Number.isInteger(body.version) || body.version < 1 || body.version > maxVersion) {
     return res.status(400).json({ error: 'Version must be a positive integer' });
   }
-  // One atomic conditional write: applies only if the stored version matches (D2b).
+  // One atomic conditional write: applies only if the caller owns the document and the stored
+  // version matches (D2b, FR2).
   const updated = await pool.query(
     'UPDATE documents SET content = $1, version = version + 1, updated_at = now() ' +
-      'WHERE id = $2 AND version = $3 RETURNING *',
-    [body.content, req.params.id, body.version]
+      'WHERE id = $2 AND owner_id = $3 AND version = $4 RETURNING *',
+    [body.content, req.params.id, req.userId, body.version]
   );
   if (updated.rows.length === 1) {
     return res.json(toDoc(updated.rows[0]));
   }
-  const current = await pool.query('SELECT version FROM documents WHERE id = $1', [req.params.id]);
+  const current = await pool.query('SELECT version FROM documents WHERE id = $1 AND owner_id = $2', [
+    req.params.id,
+    req.userId
+  ]);
   if (current.rows.length === 0) {
     return res.status(404).json({ error: 'Document not found' });
   }
   res.status(409).json({ error: 'Version conflict', currentVersion: current.rows[0].version });
 }));
+
+app.delete('/api/docs/:id', checkId, handle(async (req, res) => {
+  const deleted = await pool.query('DELETE FROM documents WHERE id = $1 AND owner_id = $2', [
+    req.params.id,
+    req.userId
+  ]);
+  if (deleted.rowCount === 0) {
+    return res.status(404).json({ error: 'Document not found' });
+  }
+  res.status(204).end();
+}));
+
+// Malformed JSON and other body-parser errors: a plain JSON 400, never an HTML page with a stack trace.
+app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON body' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body too large' });
+  }
+  logError('unhandled error', err);
+  res.status(500).json({ error: 'Internal error' });
+});
 
 const server = app.listen(port, () => {
   log('info', { msg: 'CollabDocs running', port: Number(port) });

@@ -140,15 +140,21 @@ test('a database failure returns 503 and the app still starts', async () => {
       });
       child.on('exit', () => reject(new Error('app exited')));
     });
-    const broken = api('http://localhost:' + free);
+    // Phase 2 (intentional regression: auth): a well-formed session cookie needs the database to be
+    // checked, so every document request with one answers 503; without a cookie the answer is 401,
+    // which needs no database. Validation now comes after the session check.
+    const fakeSession = 'sid=' + 'f'.repeat(64);
+    const broken = api('http://localhost:' + free, { cookie: fakeSession });
+    const anonymous = api('http://localhost:' + free, { auth: 'none' });
     const list = await broken.get('/api/docs');
     assert.equal(list.status, 503);
     assert.deepEqual(list.body, { error: 'Storage unavailable' });
     assert.equal((await broken.get('/api/docs/' + unknownId)).status, 503);
     assert.equal((await broken.post('/api/docs', { title: 't' })).status, 503);
     assert.equal((await broken.put('/api/docs/' + unknownId, { content: 'x', version: 1 })).status, 503);
-    // Validation errors do not need the database.
-    assert.equal((await broken.get('/api/docs/not-a-uuid')).status, 400);
+    assert.equal((await broken.get('/api/docs/not-a-uuid')).status, 503);
+    // Rejecting a request without a session does not need the database.
+    assert.equal((await anonymous.get('/api/docs/not-a-uuid')).status, 401);
   } finally {
     child.kill('SIGTERM');
   }

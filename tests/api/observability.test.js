@@ -51,7 +51,18 @@ async function startBrokenApp(databaseUrl) {
     }
     await new Promise((r) => setTimeout(r, 25));
   }
-  return { client: api('http://localhost:' + port), lines, child, exited };
+  // Phase 2 (intentional regression: auth): `client` carries a well-formed session cookie, so its
+  // document requests reach the session lookup and fail there with 503 (storage error), as before.
+  // `anonymous` has no cookie: its document requests get 401 without the database (a client error,
+  // like the 400s these tests used before Phase 2).
+  const base = 'http://localhost:' + port;
+  return {
+    client: api(base, { cookie: 'sid=' + 'f'.repeat(64) }),
+    anonymous: api(base, { auth: 'none' }),
+    lines,
+    child,
+    exited
+  };
 }
 
 // ---------- Part 1: the real replicas ----------
@@ -113,7 +124,7 @@ test('metrics count requests and 5xx errors exactly; probes are not counted; the
       assert.equal((await app.client.get('/api/docs/' + nilId)).status, 503); // storage error
     }
     for (let i = 0; i < 3; i++) {
-      assert.equal((await app.client.get('/api/docs/not-a-uuid')).status, 400); // client error, not an error count
+      assert.equal((await app.anonymous.get('/api/docs/not-a-uuid')).status, 401); // client error, not an error count
     }
     await app.client.get('/healthz');
     await app.client.get('/healthz');
@@ -127,7 +138,7 @@ test('metrics count requests and 5xx errors exactly; probes are not counted; the
 
     // Sliding window: 1100 more quick requests, but only the latest 1000 latencies are kept.
     for (let batch = 0; batch < 22; batch++) {
-      await Promise.all(Array.from({ length: 50 }, () => app.client.get('/api/docs/not-a-uuid')));
+      await Promise.all(Array.from({ length: 50 }, () => app.anonymous.get('/api/docs/not-a-uuid')));
     }
     const after = (await app.client.get('/metrics')).body;
     assert.equal(after.requests.total, 1108);
@@ -140,7 +151,7 @@ test('metrics count requests and 5xx errors exactly; probes are not counted; the
 
 test('stdout is structured JSON: one line per request plus startup and shutdown lines', async () => {
   const app = await startBrokenApp();
-  await app.client.get('/api/docs/not-a-uuid?secret=1'); // 400
+  await app.anonymous.get('/api/docs/not-a-uuid?secret=1'); // 401 (no session)
   await app.client.get('/api/docs/' + nilId); // 503
   await app.client.get('/healthz');
   app.child.kill('SIGTERM');
@@ -166,7 +177,7 @@ test('stdout is structured JSON: one line per request plus startup and shutdown 
   }
   const bad = requestLines.find((l) => l.path === '/api/docs/not-a-uuid');
   assert.ok(bad, 'the path is logged without its query string');
-  assert.equal(bad.status, 400);
+  assert.equal(bad.status, 401);
   assert.equal(bad.level, 'info');
   const down = requestLines.find((l) => l.path === '/api/docs/' + nilId);
   assert.equal(down.status, 503);
@@ -212,7 +223,7 @@ test('requests marked X-Probe (Docker/nginx healthchecks) are neither logged nor
       await fetch(base + '/api/docs/not-a-uuid', { headers: { 'x-probe': 'docker' } });
     }
     await fetch(base + '/healthz', { headers: { 'x-probe': 'docker' } });
-    await app.client.get('/api/docs/not-a-uuid'); // no header: counted and logged
+    await app.anonymous.get('/api/docs/not-a-uuid'); // no header: counted and logged
     await app.client.get('/healthz'); // an operator checking health: logged, not counted
     await new Promise((resolve) => setTimeout(resolve, 150));
     const metrics = (await app.client.get('/metrics')).body;
