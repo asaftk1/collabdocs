@@ -18,6 +18,10 @@ const env = {
   POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw',
   // The test stack sweeps every 2 s instead of 60 s so the B2 sweep test does not wait a minute.
   SESSION_SWEEP_MS: process.env.SESSION_SWEEP_MS || '2000',
+  // Monitoring UIs on random host ports, so test stacks never collide with a running dev stack.
+  PROMETHEUS_PORT: '',
+  ALERTMANAGER_PORT: '',
+  GRAFANA_PORT: '',
   BACKUP_DIR: backupDir,
   BACKUP_UID: process.env.BACKUP_UID || String(process.getuid()),
   BACKUP_GID: process.env.BACKUP_GID || String(process.getgid())

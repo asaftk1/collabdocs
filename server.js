@@ -7,6 +7,7 @@ const { Pool } = require('pg');
 const { Server } = require('socket.io');
 const { createAdapter } = require('@socket.io/redis-adapter');
 const { createClient } = require('redis');
+const promClient = require('prom-client');
 
 const app = express();
 // Exact paths only: "/api/auth/login/" or "/API/AUTH/LOGIN" do not reach a route, so spelling
@@ -23,7 +24,7 @@ const pool = new Pool({
   max: 10,
   connectionTimeoutMillis: 2000
 });
-pool.on('error', (err) => logError('idle database client error', err));
+pool.on('error', (err) => logError('idle database client error', err, 'storage'));
 
 const instance = process.env.INSTANCE_NAME || 'local';
 const startedAt = Date.now();
@@ -33,8 +34,88 @@ function log(level, fields) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), level, instance, ...fields }));
 }
 
-function logError(msg, err) {
+// kind labels app_errors_total (Phase 2c); Redis errors are counted in realtime_pubsub_errors_total instead.
+function logError(msg, err, kind) {
+  if (kind) {
+    appErrors.inc({ kind });
+  }
   log('error', { msg, error: err && err.message });
+}
+
+// ----- Phase 2c: Prometheus metrics (P2-D4, contract C10) -----
+// GET /metrics/prometheus, scraped by Prometheus on the Compose network only (nginx does not expose it).
+// Same counting rule as the JSON /metrics: X-Probe requests and the health/metrics paths are not counted.
+const registry = new promClient.Registry();
+promClient.collectDefaultMetrics({ register: registry });
+const httpRequests = new promClient.Counter({
+  name: 'http_requests_total',
+  help: 'HTTP requests by method, route template and status code',
+  labelNames: ['method', 'route', 'status'],
+  registers: [registry]
+});
+const httpDuration = new promClient.Histogram({
+  name: 'http_request_duration_seconds',
+  help: 'HTTP request duration by method and route template',
+  labelNames: ['method', 'route'],
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5],
+  registers: [registry]
+});
+const appErrors = new promClient.Counter({
+  name: 'app_errors_total',
+  help: 'Errors logged by the app, by kind (storage, unhandled)',
+  labelNames: ['kind'],
+  registers: [registry]
+});
+const logins = new promClient.Counter({
+  name: 'auth_logins_total',
+  help: 'Login attempts by result (success, invalid, rejected, error)',
+  labelNames: ['result'],
+  registers: [registry]
+});
+const loginDuration = new promClient.Histogram({
+  name: 'auth_login_duration_seconds',
+  help: 'Login request duration (NFR1: p95 < 200 ms)',
+  buckets: [0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1],
+  registers: [registry]
+});
+const pubsubErrors = new promClient.Counter({
+  name: 'realtime_pubsub_errors_total',
+  help: 'Redis pub/sub errors: cross-replica real-time delivery degraded (P2-D3)',
+  registers: [registry]
+});
+new promClient.Gauge({
+  name: 'ws_connections',
+  help: 'Open real-time sockets on this replica',
+  registers: [registry],
+  collect() {
+    this.set(io.of('/').sockets.size);
+  }
+});
+for (const kind of ['storage', 'unhandled']) appErrors.inc({ kind }, 0);
+for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result }, 0);
+pubsubErrors.inc(0);
+
+// The route template keeps the label set small: "/api/docs/:id", never one series per document id.
+// Requests answered before routing (the session check's 401/503) are mapped onto the same templates by
+// replacing a UUID segment with ":id"; any path that matches no route is "other" (bounded label set).
+let routeTemplates = null;
+
+function routeLabel(req) {
+  if (req.route) {
+    return req.baseUrl + req.route.path;
+  }
+  if (!routeTemplates) {
+    routeTemplates = new Set(app._router.stack.filter((layer) => layer.route).map((layer) => layer.route.path));
+  }
+  const template = req.originalUrl.split('?')[0].replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/i, '/:id');
+  return routeTemplates.has(template) ? template : 'other';
+}
+
+function loginResult(status) {
+  if (status === 200) return 'success';
+  if (status === 401) return 'invalid';
+  if (status >= 500) return 'error';
+  return 'rejected';
 }
 
 // In-process metrics, per replica; they reset when the process restarts.
@@ -67,7 +148,7 @@ function p95() {
   return Math.round(sorted[Math.ceil(0.95 * sorted.length) - 1] * 10) / 10;
 }
 
-const probePaths = new Set(['/healthz', '/metrics']);
+const probePaths = new Set(['/healthz', '/metrics', '/metrics/prometheus']);
 
 app.use((req, res, next) => {
   const start = process.hrtime.bigint();
@@ -83,6 +164,17 @@ app.use((req, res, next) => {
     }
     if (!probePaths.has(reqPath)) {
       recordRequest(res.statusCode, ms);
+      const route = routeLabel(req);
+      httpRequests.inc({ method: req.method, route, status: String(res.statusCode) });
+      httpDuration.observe({ method: req.method, route }, ms / 1000);
+      if (req.method === 'POST' && route === '/api/auth/login') {
+        logins.inc({ result: loginResult(res.statusCode) });
+        loginDuration.observe(ms / 1000);
+      }
+    }
+    // Prometheus scrapes every 15 s per replica; they are not logged (like X-Probe requests).
+    if (reqPath === '/metrics/prometheus') {
+      return;
     }
     log(res.statusCode >= 500 ? 'error' : 'info', {
       method: req.method,
@@ -121,6 +213,11 @@ app.get('/metrics', (req, res) => {
     requests: { total: requestTotal, errors: requestErrors },
     latencyMs: { p95: p95(), sampleSize: latencies.length }
   });
+});
+
+app.get('/metrics/prometheus', async (req, res) => {
+  res.set('Content-Type', registry.contentType);
+  res.end(await registry.metrics());
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -205,7 +302,7 @@ async function requireUser(req, res, next) {
       [sha256(token)]
     ));
   } catch (err) {
-    logError('storage error', err);
+    logError('storage error', err, 'storage');
     return res.status(503).json(STORAGE_UNAVAILABLE);
   }
   if (rows.length === 0) {
@@ -308,7 +405,7 @@ function toDoc(row) {
 function handle(fn) {
   return (req, res) => {
     Promise.resolve(fn(req, res)).catch((err) => {
-      logError('storage error', err);
+      logError('storage error', err, 'storage');
       if (!res.headersSent) {
         res.status(503).json({ error: 'Storage unavailable' });
       }
@@ -411,7 +508,7 @@ app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Request body too large' });
   }
-  logError('unhandled error', err);
+  logError('unhandled error', err, 'unhandled');
   res.status(500).json({ error: 'Internal error' });
 });
 
@@ -452,7 +549,7 @@ io.use(async (socket, next) => {
   try {
     ({ rows } = await pool.query('SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()', [tokenHash]));
   } catch (err) {
-    logError('storage error', err);
+    logError('storage error', err, 'storage');
     return next(rejection('unavailable'));
   }
   if (rows.length === 0) {
@@ -486,7 +583,7 @@ io.on('connection', (socket) => {
         return ack({ error: 'not_found' });
       }
     } catch (err) {
-      logError('storage error', err);
+      logError('storage error', err, 'storage');
       return ack({ error: 'unavailable' });
     }
     socket.join('doc:' + docId);
@@ -525,7 +622,7 @@ async function sweepSessions() {
   try {
     ({ rows } = await pool.query('SELECT token_hash FROM sessions WHERE token_hash = ANY($1) AND expires_at > now()', [hashes]));
   } catch (err) {
-    logError('session sweep skipped', err);
+    logError('session sweep skipped', err, 'storage');
     return;
   }
   const live = new Set(rows.map((r) => r.token_hash));
@@ -546,7 +643,6 @@ setInterval(sweepSessions, sweepMs).unref();
 // Cross-replica fan-out through Redis pub/sub, as a SOFT dependency (P2-D3): the app starts and serves
 // without Redis, local delivery never waits for a publish, and publishes are not queued while Redis is
 // down (they fail at once and are counted). Without REDIS_URL (local development) there is no fan-out.
-let pubsubErrors = 0;
 let lastRedisLog = 0;
 
 function setupRedis(url) {
@@ -563,7 +659,7 @@ function setupRedis(url) {
   const sub = createClient({ url, socket: { reconnectStrategy, connectTimeout: 2000 } });
   for (const [role, client] of [['pub', pub], ['sub', sub]]) {
     client.on('error', (err) => {
-      pubsubErrors++;
+      pubsubErrors.inc();
       if (Date.now() - lastRedisLog > 10000) {
         lastRedisLog = Date.now();
         logError('redis ' + role + ' error (cross-replica real-time degraded)', err);
@@ -576,7 +672,7 @@ function setupRedis(url) {
   const rawPublish = pub.publish.bind(pub);
   pub.publish = (channel, message) =>
     rawPublish(channel, message).catch(() => {
-      pubsubErrors++;
+      pubsubErrors.inc();
     });
   // The adapter does not catch its SUBSCRIBE promises either; a failed one (Redis lost between the
   // command and its reply) is counted and retried, instead of ending the process.
@@ -584,7 +680,7 @@ function setupRedis(url) {
     const raw = sub[method].bind(sub);
     const call = (...args) =>
       raw(...args).catch(() => {
-        pubsubErrors++;
+        pubsubErrors.inc();
         setTimeout(() => call(...args), 1000).unref();
       });
     sub[method] = call;

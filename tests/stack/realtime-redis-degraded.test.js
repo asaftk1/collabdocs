@@ -8,8 +8,7 @@
 // them on TCP and runs them on resume, so the other replica may get outage edits late. That is harmless:
 // a client applies a delta only when its base hash equals its own text (R1), so a stale delta is never
 // applied on a mismatched base. The test checks that any late edit arrives intact and in send order.
-// The pub/sub error COUNTER (realtime_pubsub_errors_total) is exposed with the Prometheus endpoint in 2c;
-// until then the test checks the replicas' "real-time degraded" log line instead.
+// The degradation is logged ("real-time degraded") and counted in realtime_pubsub_errors_total (2c, B11).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { compose, up, inspect, run, status, baseUrl } = require('../helpers/compose');
@@ -33,6 +32,11 @@ async function memoryMiB(service) {
   const out = (await run('docker', ['stats', '--no-stream', '--format', '{{.MemUsage}}', stdout.trim()])).stdout;
   const [value, unit] = /([\d.]+)\s*([KMG]i?B)/.exec(out).slice(1);
   return Number(value) * ({ KiB: 1 / 1024, MiB: 1, GiB: 1024, kB: 1 / 1000, MB: 1, GB: 1000 }[unit] || 1);
+}
+
+async function pubsubErrorCount() {
+  const { stdout } = await compose(['exec', '-T', 'app1', 'node', '-e', "fetch('http://127.0.0.1:3000/metrics/prometheus').then((r) => r.text()).then((t) => process.stdout.write(t))"]);
+  return Number(/^realtime_pubsub_errors_total (\d+)/m.exec(stdout)[1]);
 }
 
 async function startedAt(service) {
@@ -68,7 +72,7 @@ async function scenario(name, breakRedis, restoreRedis) {
   assert.ok(await until(() => logs.b1.length === 20 && logs.a2.length === 20), name + ': baseline delivered');
   const baselineP95 = p95(latencies(logs.b1, 'baseline'));
 
-  const before = { app1: await startedAt('app1'), app2: await startedAt('app2'), mem1: await memoryMiB('app1') };
+  const before = { app1: await startedAt('app1'), app2: await startedAt('app2'), mem1: await memoryMiB('app1'), pubsubErrors: await pubsubErrorCount() };
   let outageP95;
   try {
     await breakRedis(); // inside try: a failure half-way through breaking Redis is still restored
@@ -103,6 +107,9 @@ async function scenario(name, breakRedis, restoreRedis) {
     assert.ok(mem - before.mem1 < 30, 'memory stays flat (no publish queue)');
     const appLogs = (await compose(['logs', '--no-color', '--since', '2m', 'app1'])).stdout;
     assert.match(appLogs, /cross-replica real-time degraded/, 'the degradation is logged');
+    // B11, built in 2c: the degradation is also counted in realtime_pubsub_errors_total (internal endpoint).
+    const errors = await pubsubErrorCount();
+    assert.ok(errors > before.pubsubErrors, 'realtime_pubsub_errors_total grew (' + before.pubsubErrors + ' -> ' + errors + ')');
   } finally {
     await restoreRedis();
   }

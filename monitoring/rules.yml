@@ -1,0 +1,36 @@
+# Phase 2c alert rules (P2-D4). Unit tests: rules.test.yml (promtool test rules).
+groups:
+  - name: collabdocs
+    rules:
+      # NFR3: 5xx rate >= 1% over 1 minute, over both replicas together. Detection time:
+      # scrape <= 15 s + 1 min window + 1 min "for" + evaluation <= 15 s, about 2.5 min (< 5 min).
+      # Only requests the app answers are counted (502/504 made by nginx are not; see ReplicaDown).
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="app", status=~"5.."}[1m]))
+            / sum(rate(http_requests_total{job="app"}[1m])) >= 0.01
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: 'More than 1% of requests fail with 5xx'
+          description: '5xx share over the last minute is {{ $value | humanizePercentage }}. Check /healthz and the app logs (storage errors mean PostgreSQL).'
+
+      # A replica Prometheus cannot scrape (stopped, crashed, hung). Fires on the first failed scrape.
+      - alert: ReplicaDown
+        expr: up{job="app"} == 0
+        labels:
+          severity: page
+        annotations:
+          summary: 'Replica {{ $labels.instance }} is down'
+          description: 'Prometheus cannot scrape {{ $labels.instance }}. nginx routes around it; it needs an operator (no automatic restart of a hung replica).'
+
+      # P2-D3: Redis pub/sub errors, so cross-replica live updates are degraded (saving still works).
+      - alert: RealtimeFanoutDegraded
+        expr: sum by (instance) (increase(realtime_pubsub_errors_total{job="app"}[1m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Cross-replica live updates degraded on {{ $labels.instance }}'
+          description: 'Redis pub/sub errors for over a minute. Tabs on different replicas do not see each other live; saving still works. Check the redis service.'

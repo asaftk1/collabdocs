@@ -1,0 +1,127 @@
+# promtool test rules rules.test.yml (run by tests/stack/monitoring.test.js through the Prometheus image).
+rule_files:
+  - rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # 1.1% 5xx over both replicas together (app2 alone at 2.2%): pending first, firing after the 1 min "for".
+  # (Exactly 1.0% is not used as the boundary case: the ratio of two rates can come out as 0.00999...
+  # in floating point, so "fires at exactly 1%" is not guaranteed; see P2-S8.)
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="200"}'
+        values: '0+500x20'
+      - series: 'http_requests_total{job="app",instance="app2:3000",method="GET",route="/api/docs",status="200"}'
+        values: '0+489x20'
+      - series: 'http_requests_total{job="app",instance="app2:3000",method="GET",route="/api/docs",status="503"}'
+        values: '0+11x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'More than 1% of requests fail with 5xx'
+              description: '5xx share over the last minute is 1.1%. Check /healthz and the app logs (storage errors mean PostgreSQL).'
+
+  # Errors split over both replicas (0.6% of all requests each, 1.2% together): the rule sums the
+  # replicas, so it fires although neither replica alone reaches 1% of the total.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="200"}'
+        values: '0+494x20'
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="503"}'
+        values: '0+6x20'
+      - series: 'http_requests_total{job="app",instance="app2:3000",method="PUT",route="/api/docs/:id",status="200"}'
+        values: '0+494x20'
+      - series: 'http_requests_total{job="app",instance="app2:3000",method="PUT",route="/api/docs/:id",status="503"}'
+        values: '0+6x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'More than 1% of requests fail with 5xx'
+              description: '5xx share over the last minute is 1.2%. Check /healthz and the app logs (storage errors mean PostgreSQL).'
+
+  # 0.9% 5xx: never fires.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="200"}'
+        values: '0+991x20'
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="503"}'
+        values: '0+9x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  # Errors that stop: the alert resolves once the 1 min window holds no 5xx.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="200"}'
+        values: '0+90x20'
+      - series: 'http_requests_total{job="app",instance="app1:3000",method="GET",route="/api/docs",status="503"}'
+        values: '0+10x10 100x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'More than 1% of requests fail with 5xx'
+              description: '5xx share over the last minute is 10%. Check /healthz and the app logs (storage errors mean PostgreSQL).'
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  # ReplicaDown: fires on the first failed scrape of a replica, only for that replica.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="app",instance="app1:3000"}'
+        values: '1 1 1 1'
+      - series: 'up{job="app",instance="app2:3000"}'
+        values: '1 1 0 0'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: ReplicaDown
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: ReplicaDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: app
+              instance: app2:3000
+            exp_annotations:
+              summary: 'Replica app2:3000 is down'
+              description: 'Prometheus cannot scrape app2:3000. nginx routes around it; it needs an operator (no automatic restart of a hung replica).'
+
+  # RealtimeFanoutDegraded: errors growing for over a minute fire; a flat counter does not.
+  - interval: 15s
+    input_series:
+      - series: 'realtime_pubsub_errors_total{job="app",instance="app1:3000"}'
+        values: '0+1x20'
+      - series: 'realtime_pubsub_errors_total{job="app",instance="app2:3000"}'
+        values: '5x20'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: RealtimeFanoutDegraded
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RealtimeFanoutDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app1:3000
+            exp_annotations:
+              summary: 'Cross-replica live updates degraded on app1:3000'
+              description: 'Redis pub/sub errors for over a minute. Tabs on different replicas do not see each other live; saving still works. Check the redis service.'

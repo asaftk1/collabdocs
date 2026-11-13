@@ -506,7 +506,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 
 # Phase 2: Off-the-shelf capabilities (identity, real-time, monitoring)
 
-**Status: plan approved; sub-phase 2a done (committed); sub-phase 2b implemented, its decisions approved (P2-S7), waiting for the architect's browser check before commit.**
+**Status: plan approved; sub-phases 2a, 2b and 2c done (committed; decisions P2-S5, P2-S7, P2-S8); sub-phase 2d (verification and documentation) in progress.**
 - The **Choice** of every decision below was explicitly approved by the Software Architect on 2026-11-12, from the option analysis in `phase2-plan.md`. This includes the `diverged` reset rule and the full SHA-256 hash (checklist items 14 and 15).
 - The Phase 2 plan was approved on the same day: the target diagram (below), sub-phases 2a-2d, and the test plan in `phase2-plan.md` section 6.
 - **Why** is written from the plan's analysis.
@@ -657,7 +657,9 @@ Legend:
 
 Sub-phase 2a was completed and approved on 2026-11-12 (P2-S5, P2-S6).
 
-Sub-phase 2b was completed on 2026-11-13; its implementation decisions B1-B13 were approved the same day (P2-S7). The full suite passes. It is staged, not committed, until the architect's manual two-tab browser check.
+Sub-phase 2b was completed on 2026-11-13; its implementation decisions B1-B13 were approved the same day (P2-S7). The architect's manual two-tab browser check passed and it was committed.
+
+Sub-phase 2c was completed on 2026-11-13; its implementation decisions M1-M14 were approved the same day (P2-S8). The full suite passes. The architect checked the Grafana dashboard and a firing alert by hand.
 
 Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or more automated tests per acceptance criterion).
 
@@ -783,7 +785,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
     - an `error` listener on both pub and sub clients, and a PING watchdog for a hung Redis (P2-S7 B6);
     - startup does not wait for Redis (the apps do not depend on Redis being healthy in Compose);
     - the local room emit never waits for the publish;
-    - a metric `realtime_pubsub_errors_total` and an alert `RealtimeFanoutDegraded` (built in 2c; in 2b the errors are counted and logged, P2-S7 B11).
+    - a metric `realtime_pubsub_errors_total` and an alert `RealtimeFanoutDegraded` (built in 2c, P2-S8 M8 and M13; the errors are also logged, P2-S7 B11).
   - **Late replay after a hung Redis is accepted (P2-S7 B1).** A *stopped* Redis drops the publishes made during the outage. A *paused* (hung) Redis still accepts them on TCP and runs them when it resumes, so the other replica can receive outage edits late. This is harmless: a client applies a delta only if its base hash equals its own text (R1), so a stale delta is never applied on a mismatched base.
   - **nginx:** a `location /socket.io/` with HTTP/1.1 Upgrade headers and `proxy_read_timeout` ≥ 60 s; raised `worker_connections` and `worker_rlimit_nofile`; per-replica paths `/_replica/app1|app2/socket.io/` for tests.
   - **Client:** reconnect with jittered backoff.
@@ -898,9 +900,10 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **Self-hosted Prometheus + Alertmanager + Grafana** (three new containers, $0 license).
   - Prometheus scrapes `app1` and `app2` directly on the Compose network every 15 s.
   - Alert rules:
-    - `HighErrorRate`: `sum(rate(http_requests_total{status=~"5.."}[1m])) / sum(rate(http_requests_total[1m])) >= 0.01` for 1 minute;
-    - `ReplicaDown`: `up == 0`;
-    - `RealtimeFanoutDegraded` (P2-D3).
+    - `HighErrorRate`: `sum(rate(http_requests_total{status=~"5.."}[1m])) / sum(rate(http_requests_total[1m])) >= 0.01` for 1 minute. **The threshold means "about 1%"** (P2-S8 M1): at exactly 1.000% the floating-point ratio can fall just below 0.01, so the rule tests check 1.1% (fires) and 0.9% (does not);
+    - `ReplicaDown`: `up == 0`, no waiting period (P2-S8 M7);
+    - `RealtimeFanoutDegraded` (P2-D3; rule in P2-S8 M8).
+  - **Meaning of NFR3 (clarified in 2c, P2-S8 M2): "detectable" means visible, not delivered.** A firing alert is visible within 5 minutes in Prometheus, in the Alertmanager UI and API, and on the Grafana dashboard. Alertmanager has no notification channel, so nobody is paged.
   - Grafana dashboards: requests, errors and latency by route and status.
   - Metrics contract: the Phase 1 JSON `GET /metrics` is **kept unchanged**. A new `GET /metrics/prometheus` (via `prom-client`), reachable on the internal network only, exposes:
     - `http_requests_total{method,route,status}`;
@@ -926,7 +929,9 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   1. **Error grouping and stack traces** (Sentry's strength); error details stay in the JSON logs.
   2. **Monitoring that survives host loss:** the monitoring stack runs on the same host it watches.
   3. **Edge-level 5xx counting:** nginx-generated 502/504 are not in the app metrics. Partly covered by `ReplicaDown`; full counting from nginx logs is deferred.
-- **Revisit when (DRAFT):** there is more than one host (monitoring must move off the app host); a support case needs stack traces (add Sentry for errors only); or the market moves to B2B (paging and on-call).
+  4. **Known gap: no notification channel** (P2-S8 M2). Alerts must be looked at; an alert at night is seen only when someone opens a UI.
+  5. **Known gap: monitoring on the same host.** If the host goes down, Prometheus, Alertmanager and Grafana go down with it, and no alert about the outage is raised.
+- **Revisit when (DRAFT):** there is more than one host (monitoring must move off the app host); a support case needs stack traces (add Sentry for errors only); the market moves to B2B (paging and on-call); or someone other than the developer operates the service (add a notification channel).
 
 ---
 
@@ -1127,6 +1132,90 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
   - **Tradeoff (DRAFT):** about 60 lines of crypto code to maintain; slower than native for very large documents.
   - **Revisit when (DRAFT):** documents grow large enough for hashing to show in input latency.
 
+### P2-S8. Sub-phase 2c implementation choices (M1-M14)
+Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They refine P2-D4 and contract C10. Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **M1. `HighErrorRate` threshold means "about 1%"**
+  - **Choice:** the approved rule `ratio >= 0.01` is kept. The promtool tests check 1.1% (fires after the 1-minute `for`) and 0.9% (never fires), not exactly 1.000%.
+  - **Why:** the ratio of two `rate()` values at exactly 1% came out just below 0.01 in floating point, so the exact boundary is not reliable. NFR3 asks for detection of an error spike of about 1%; a 0.1-point band around the threshold does not change that.
+  - **Considered (DRAFT):** lower the threshold to `0.0099` (fires at exactly 1%, but changes the approved rule and fires at 0.99%); rewrite as `5xx >= 0.01 × total` (still floating point, same problem).
+  - **Tradeoff (DRAFT):** an error rate of exactly 1.000% may not alert.
+  - **Revisit when (DRAFT):** the threshold becomes a contractual number (an SLO with a precise boundary).
+- **M2. No notification channel**
+  - **Choice:** Alertmanager has one receiver, `operator`, with no integrations. Firing alerts are visible in the Alertmanager UI and API and on the Grafana dashboard. NFR3 "detectable" means visible within 5 minutes, not delivered to a person (P2-D4).
+  - **Why:** a single operator, no secrets in the stack, and the test proves the alert reaches Alertmanager. Adding a channel later is a configuration change only.
+  - **Considered (DRAFT):** email through SMTP (needs credentials in `.env` and secret handling); a chat webhook (needs an external account; not offline-testable).
+  - **Tradeoff (DRAFT):** nobody is notified; an alert is seen only when someone looks.
+  - **Revisit when (DRAFT):** someone other than the developer operates the service, or an on-call rotation exists (B2B).
+- **M3. Route labels for answers given before routing**
+  - **Choice:** a 401 or 503 from the session check (before Express matches a route) is labelled with its route template: a UUID path segment becomes `:id`, and the result is kept only if it equals a known route; anything else, including static files, is labelled `other`.
+  - **Why:** without it every AC7 503 would be labelled `other`, and 5xx by route (FR4) would be useless. Restricting labels to known routes keeps the label set bounded and puts no document id in a label.
+  - **Considered (DRAFT):** label all of them `other` (bounded but useless for AC7); use the raw path (one series per document id: unbounded cardinality and leaks ids).
+  - **Tradeoff (DRAFT):** a little routing knowledge duplicated in the metrics code; unknown paths are lumped together.
+  - **Revisit when (DRAFT):** routes with path parameters other than a UUID are added.
+- **M4. Grafana read-only, no login**
+  - **Choice:** anonymous Viewer access, the login form and basic auth disabled, no admin account; the data source and dashboards are provisioned from files in `monitoring/grafana`.
+  - **Why:** dashboards as code are reproducible from a clean checkout (P1-D4) and need no password in `.env`.
+  - **Considered (DRAFT):** an admin password in `.env` (allows editing in the UI, but adds a secret and a README step, and UI edits are lost on rebuild).
+  - **Tradeoff (DRAFT):** dashboards can be changed only by editing the JSON file; anyone who can reach the port can view them.
+  - **Revisit when (DRAFT):** the UI is reachable from outside the host, or several people need their own dashboards.
+- **M5. Monitoring UIs on 127.0.0.1 only**
+  - **Choice:** Grafana 3001, Prometheus 9090, Alertmanager 9093, bound to 127.0.0.1, each changeable in `.env`. Test stacks use random host ports and query the APIs from inside the containers.
+  - **Why:** the UIs have no authentication (M4), so they must not be reachable from the network; random ports keep tests from colliding with the developer's stack.
+  - **Considered (DRAFT):** publish on all interfaces (reachable by anyone on the network); no host ports at all (the operator would need `docker exec` to look).
+  - **Tradeoff (DRAFT):** remote viewing needs an SSH tunnel.
+  - **Revisit when (DRAFT):** monitoring moves to its own host, or authentication is added in front of it.
+- **M6. Monitoring storage**
+  - **Choice:** Prometheus keeps 15 days on a named volume, `prometheus-data`, which is not backed up. Alertmanager has no volume.
+  - **Why:** 15 days covers incident review; metrics are rebuildable operational data, not user data.
+  - **Considered (DRAFT):** back up the Prometheus volume (more backup size for data of low value); no volume (history lost on every restart).
+  - **Tradeoff (DRAFT):** history is lost with the volume; Alertmanager silences are lost on restart.
+  - **Revisit when (DRAFT):** longer-term trends (capacity planning) are needed, or silences become part of operations.
+- **M7. `ReplicaDown` without a waiting period**
+  - **Choice:** `up{job="app"} == 0` with no `for`, as approved in P2-D4. It fires on the first failed scrape (22-28 s measured).
+  - **Why:** a replica down halves capacity and removes failover; it should be visible at once.
+  - **Considered (DRAFT):** `for: 30s` (hides restarts shorter than 30 s, but delays a real outage alert by 30 s).
+  - **Tradeoff (DRAFT):** a crash followed by a fast restart can raise a short alert that clears itself.
+  - **Revisit when (DRAFT):** short false alerts become noise, or notifications are added (M2).
+- **M8. `RealtimeFanoutDegraded` rule**
+  - **Choice:** `sum by (instance) (increase(realtime_pubsub_errors_total[1m])) > 0` for 1 minute, severity `warning`. `HighErrorRate` and `ReplicaDown` are severity `page`. All go to the same receiver for now.
+  - **Why:** a Redis outage degrades only cross-replica delivery (P2-D3 soft dependency), so it is less urgent than errors or a down replica; per instance shows which replica lost Redis.
+  - **Considered (DRAFT):** one severity for all (no way to route later); fire without `for` (noisy on a single blip).
+  - **Tradeoff (DRAFT):** a Redis blip shorter than about 1 minute raises no alert.
+  - **Revisit when (DRAFT):** notification routing by severity is added (M2), or Redis becomes a hard dependency.
+- **M9. What is counted**
+  - **Choice:** requests with the `X-Probe` header and requests to `/healthz`, `/metrics` and `/metrics/prometheus` are not counted (the same rule as the JSON `/metrics`). Prometheus scrapes are not logged.
+  - **Why:** probes and scrapes would dilute the error rate and add about 8 log lines per minute.
+  - **Considered (DRAFT):** count everything (simpler, but monitoring traffic changes the 5xx ratio).
+  - **Tradeoff (DRAFT):** the request rate of the monitoring itself is not visible.
+  - **Revisit when (DRAFT):** scrape load must be measured.
+- **M10. Metric details**
+  - **Choice:** the request-duration histogram has `method` and `route` labels, not `status` (buckets 5 ms to 5 s); the login histogram has buckets 25 ms to 1 s. `auth_logins_total{result}`: 200 `success`, 401 `invalid`, 5xx `error`, anything else `rejected`. The error and login counters start at zero.
+  - **Why:** dropping `status` keeps the histogram series count small; login buckets around 200 ms make NFR1's p95 readable; zero-initialized series make `rate()` and alerts work before the first event.
+  - **Considered (DRAFT):** a `status` label on the histogram (more series per route).
+  - **Tradeoff (DRAFT):** latency cannot be split by status.
+  - **Revisit when (DRAFT):** slow error responses need to be told apart from slow successes.
+- **M11. Built-in process metrics**
+  - **Choice:** prom-client's default process metrics (memory, CPU, event-loop lag) are exposed in addition to the C10 list.
+  - **Why:** they cost nothing to add and help explain latency (NFR1, NFR2).
+  - **Tradeoff (DRAFT):** a few dozen more series per replica.
+  - **Revisit when (DRAFT):** series count or scrape size becomes a concern.
+- **M12. Pinned versions**
+  - **Choice:** `prom/prometheus:v3.1.0`, `prom/alertmanager:v0.28.0`, `grafana/grafana:11.4.0`; `prom-client` 15.1.3.
+  - **Why:** reproducibility from a clean checkout (P1-D4).
+  - **Tradeoff (DRAFT):** three more image pulls on a fresh deploy (Grafana is several hundred MB, against the 10-minute deploy budget); upgrades are manual.
+  - **Revisit when (DRAFT):** a security fix is published for one of them.
+- **M13. AC7 test traffic and the pub/sub counter**
+  - **Choice:** the AC7 test sends a request every 200 ms through nginx; during the database outage each takes about 2 s (connection timeout), about 0.45 requests/s. The 2b in-memory pub/sub error count became `realtime_pubsub_errors_total` (B11 done), and the degraded-Redis test checks that it grows.
+  - **Why:** the alert depends on the share of errors, not the volume; the boundary at high load is covered by the promtool tests.
+  - **Tradeoff (DRAFT):** the integration test does not exercise the rule at production traffic levels.
+  - **Revisit when (DRAFT):** the rule starts depending on volume (for example a minimum request rate).
+- **M14. C10 covers all spellings of the path**
+  - **Choice:** nginx answers 404 to any spelling of `/metrics/prometheus` (case-insensitive, trailing slash), including the `/_replica` paths. The JSON `/metrics` is unchanged.
+  - **Why:** the endpoint must stay internal (C10) the same way the auth paths cannot be bypassed (P2-S5 A1, A5).
+  - **Tradeoff (DRAFT):** none measurable.
+  - **Revisit when (DRAFT):** Prometheus scrapes through nginx, or a second metrics path is added.
+
 ---
 
 ## Phase 2 summary table
@@ -1141,5 +1230,6 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
 | P2-D3b | Conflict and cadence | Live apply on matching base; first save wins; R1-R6; deltas every 100 ms; 1 s persistence | NFR2 (≈ 110-200 ms), P1 write sizing, P1-FR3 | No merge; spurious 409s on near-simultaneous edits |
 | P2-D3c | Channel auth | Cookie + Origin + ownership on join; disconnect on logout; 60 s session sweep | AC3, AC4, AC6 | Same-origin browser clients only; dead sessions may receive edits up to 60 s |
 | P2-S7 | 2b details | Late replay after hung Redis accepted; sweep; dirty tab diverges; 1/s resync; draft liveness; PING watchdog | P2-D3, P2-D3c, review | Late edits after Redis recovers (harmless by R1); no live view while both tabs type |
-| P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min), offline tests | No stack traces; monitoring dies with the host |
+| P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min, visible not delivered), offline tests | No stack traces; monitoring dies with the host; no notification channel |
+| P2-S8 | 2c details | "About 1%"; route templates; read-only Grafana on 127.0.0.1; ReplicaDown without wait; fan-out warning; probes not counted | P2-D4, C10, AC7 | Exactly 1.000% may not alert; nobody is notified; short restarts can alert |
 | P2-D5 | SLA | 99.85% (soft) / 99.75% (strict) vs 99.5% | NFR5, AC9 | Misses B2B and B2G; model, not measurement |

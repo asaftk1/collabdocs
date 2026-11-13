@@ -1,0 +1,12 @@
+# Phase 2c (P2-D4): one route, one receiver. The receiver has no outside integration yet (no SMTP or
+# chat credentials in this deployment): firing alerts are shown in the Alertmanager UI and API and on
+# the Grafana dashboard. Adding email or chat is a config change here, not a code change.
+route:
+  receiver: operator
+  group_by: ['alertname']
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: operator

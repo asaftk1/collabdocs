@@ -30,7 +30,7 @@ Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (lette
 
 **Another stack on the same machine.** The stack is named after the directory it runs from (`collabdocs`) and listens on `HTTP_PORT` (default 3000). If another CollabDocs stack runs on this machine, starting this one would recreate its containers and fail on the port. Before the first start, set a distinct `COMPOSE_PROJECT_NAME` and `HTTP_PORT` in `.env`.
 
-The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, Redis, the schema step, both app replicas and nginx are healthy.
+The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, Redis, the schema step, both app replicas, nginx and the monitoring services (Prometheus, Alertmanager, Grafana) are healthy.
 
 ## Operate
 
@@ -89,7 +89,27 @@ curl -b jar http://localhost:3000/api/docs
 | Numbers | `curl http://localhost:3000/_replica/app1/metrics` returns, per replica, `requests.total`, `requests.errors` (responses with status 500 or above), and the overall p95 latency in ms over the last 1,000 requests. `/healthz` and `/metrics` calls are not counted. Counters reset when the replica restarts. Add the two replicas together by hand. |
 | Logs | `docker compose logs app1 app2`: one JSON object per line with `ts`, `level`, `instance`, `method`, `path`, `status` and `durationMs` for each request, plus startup, shutdown and storage-error lines. |
 
-Not in Phase 1: history, dashboards, alerting, tracing and third-party monitoring (Phase 2).
+### Monitoring (Phase 2)
+
+Prometheus scrapes both replicas every 15 s on the internal network (`/metrics/prometheus`; nginx answers 404 for that path), keeps 15 days of history, and sends alerts to Alertmanager. Grafana shows them. The three UIs listen on `127.0.0.1` only:
+
+| UI | Address | What to look at |
+|---|---|---|
+| Grafana | <http://localhost:3001> (`GRAFANA_PORT`) | The **CollabDocs** dashboard opens by default: 5xx share, requests and errors by route and status, p95 latency by route, replicas up, login latency, sockets and Redis pub/sub errors, active alerts. Read-only: no login, nothing can be edited in the UI (dashboards live in `monitoring/grafana`). |
+| Prometheus | <http://localhost:9090> (`PROMETHEUS_PORT`) | *Alerts* for the rule states; *Graph* for queries such as `sum by (route, status) (rate(http_requests_total{status=~"5.."}[5m]))`. |
+| Alertmanager | <http://localhost:9093> (`ALERTMANAGER_PORT`) | The firing alerts. There is no email or chat notification yet: look here or on the dashboard. |
+
+Alert rules (`monitoring/rules.yml`, unit tests in `monitoring/rules.test.yml`):
+
+| Alert | Fires when | Typical cause |
+|---|---|---|
+| `HighErrorRate` | 1% or more of the requests of both replicas got a 5xx over the last minute, for 1 minute (about 2.5 minutes after the errors start) | PostgreSQL down (requests answer 503) |
+| `ReplicaDown` | Prometheus cannot scrape a replica (within about 30 s) | A replica stopped, crashed or hung |
+| `RealtimeFanoutDegraded` | Redis pub/sub errors on a replica for over a minute | Redis down or hung: tabs on different replicas stop seeing each other live |
+
+To run the rule tests by hand: `docker run --rm -v "$PWD/monitoring:/w:ro" -w /w --entrypoint promtool prom/prometheus:v3.1.0 test rules rules.test.yml`.
+
+Not monitored yet: tracing, error grouping with stack traces, 502/504 answers made by nginx itself (partly covered by `ReplicaDown`), and the backup service's health (still `docker compose ps`).
 
 ## Backups
 
@@ -124,7 +144,7 @@ Data written after the chosen dump is lost (at most one interval, if the newest 
 
 ## Tests
 
-`npm test` starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, then the stack tests (backup, persistence, failover, health, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
+`npm test` starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, then the stack tests (backup, persistence, failover, health, real-time, monitoring, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
 
 ## Known gaps
 
@@ -133,4 +153,5 @@ Data written after the chosen dump is lost (at most one interval, if the newest 
 - A replica that hangs is routed around by nginx but is not restarted automatically; an operator has to restart it. The first request that reaches a hung replica waits the 5 s proxy timeout and is then retried on the other replica (`GET` and `PUT`). A `POST` (document creation) is deliberately not retried: if the first attempt had already been applied, a retry would create a duplicate document. So that one request can return `504`, and the client can simply create the document again.
 - nginx looks up the addresses of `app1` and `app2` only when it starts. Compose restarts nginx automatically whenever it recreates a replica. If a replica comes back with a different address by another route (for example a Docker restart-policy restart after both replicas went down), run `docker compose restart nginx`.
 - Live updates: Redis is a single node without persistence. While it is down, tabs on different replicas do not see each other's live edits (saves still work). After a Redis hang (not a stop), edits sent during the hang can arrive late; the page applies an edit only on top of the exact text it was made from, so a late edit never overwrites text.
+- Monitoring runs on the same host it watches: if the host goes down, so do Prometheus, Alertmanager and Grafana, and nobody is notified. Alerts are not sent anywhere yet (no email or chat).
 - Host-loss recovery takes longer than 60 seconds, and works only if the dumps were copied off the host (see Backups). Anything written after the last dump is lost.

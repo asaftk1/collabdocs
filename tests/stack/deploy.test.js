@@ -25,7 +25,7 @@ function readDeployBlock() {
 
 test('README deploy procedure works on a clean machine in under 10 minutes', { timeout: limitMs + 120000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'collabdocs-deploy-'));
-  const env = { ...process.env, COMPOSE_PROJECT_NAME: projectName, HTTP_PORT: port };
+  const env = { ...process.env, COMPOSE_PROJECT_NAME: projectName, HTTP_PORT: port, PROMETHEUS_PORT: '', ALERTMANAGER_PORT: '', GRAFANA_PORT: '' };
   delete env.POSTGRES_PASSWORD; // must come from .env, exactly as a new user gets it
   const top = (await run('git', ['rev-parse', '--show-toplevel'])).stdout.trim();
   const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
