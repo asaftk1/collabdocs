@@ -1,8 +1,12 @@
 const express = require('express');
+const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const { promisify } = require('util');
 const { Pool } = require('pg');
+const { Server } = require('socket.io');
+const { createAdapter } = require('@socket.io/redis-adapter');
+const { createClient } = require('redis');
 
 const app = express();
 // Exact paths only: "/api/auth/login/" or "/API/AUTH/LOGIN" do not reach a route, so spelling
@@ -271,6 +275,8 @@ app.post('/api/auth/logout', requireJson, handle(async (req, res) => {
   clearSessionCookie(res);
   const token = readToken(req);
   if (token) {
+    // C7: the session's real-time sockets are closed on every replica (through Redis when it is up).
+    io.in('session:' + sha256(token)).disconnectSockets(true);
     await pool.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);
   }
   res.status(204).end();
@@ -368,7 +374,10 @@ app.put('/api/docs/:id', checkId, handle(async (req, res) => {
     [body.content, req.params.id, req.userId, body.version]
   );
   if (updated.rows.length === 1) {
-    return res.json(toDoc(updated.rows[0]));
+    const doc = toDoc(updated.rows[0]);
+    // P2-D3b: peers learn the stored version and the hash of its content (they adopt it only under R6).
+    io.to('doc:' + doc.id).emit('saved', { docId: doc.id, version: doc.version, hash: sha256(doc.content) });
+    return res.json(doc);
   }
   const current = await pool.query('SELECT version FROM documents WHERE id = $1 AND owner_id = $2', [
     req.params.id,
@@ -406,13 +415,213 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal error' });
 });
 
-const server = app.listen(port, () => {
-  log('info', { msg: 'CollabDocs running', port: Number(port) });
+// ----- Phase 2b: real-time channel (P2-D3, P2-D3b, P2-D3c, C9) -----
+// Socket.IO, websocket transport only (no long-polling, so nginx needs no sticky sessions).
+// One room per document ("doc:<id>") and one per session ("session:<token hash>", for logout).
+// The server only relays edits; it never applies them. Persistence stays the REST PUT (version/409).
+const server = http.createServer(app);
+const io = new Server(server, { transports: ['websocket'], pingInterval: 25000, pingTimeout: 20000 });
+const hashPattern = /^[0-9a-f]{64}$/;
+
+function rejection(code) {
+  const err = new Error(code === 'unavailable' ? 'Storage unavailable' : 'Authentication required');
+  err.data = { code };
+  return err;
+}
+
+// The Origin must be this site (blocks cross-site WebSocket hijacking). nginx passes the browser's
+// Host header unchanged on the socket paths, so Origin host and Host must be equal.
+function sameOrigin(origin, host) {
+  try {
+    return Boolean(origin) && new URL(origin).host === host;
+  } catch (err) {
+    return false;
+  }
+}
+
+// Handshake, in the REST status order (P2-D2b): bad Origin, no or malformed cookie -> "unauthorized"
+// without the database; lookup fails -> "unavailable"; no valid session -> "unauthorized".
+io.use(async (socket, next) => {
+  const req = socket.request;
+  const token = readToken(req);
+  if (!token || !sameOrigin(req.headers.origin, req.headers.host)) {
+    return next(rejection('unauthorized'));
+  }
+  const tokenHash = sha256(token);
+  let rows;
+  try {
+    ({ rows } = await pool.query('SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()', [tokenHash]));
+  } catch (err) {
+    logError('storage error', err);
+    return next(rejection('unavailable'));
+  }
+  if (rows.length === 0) {
+    return next(rejection('unauthorized'));
+  }
+  socket.data.userId = rows[0].user_id;
+  socket.data.tokenHash = tokenHash;
+  next();
+});
+
+io.on('connection', (socket) => {
+  socket.join('session:' + socket.data.tokenHash);
+
+  // join { docId } -> ack { ok: true } | { error: "not_found" } | { error: "unavailable" }.
+  // Ownership and the session are checked again here (AC4): another user's document is "not_found".
+  socket.on('join', async (msg, ack) => {
+    if (typeof ack !== 'function') {
+      return;
+    }
+    const docId = msg && msg.docId;
+    if (typeof docId !== 'string' || !uuidPattern.test(docId)) {
+      return ack({ error: 'not_found' });
+    }
+    try {
+      const { rows } = await pool.query(
+        'SELECT 1 FROM documents d JOIN sessions s ON s.user_id = d.owner_id ' +
+          'WHERE d.id = $1 AND s.token_hash = $2 AND s.expires_at > now()',
+        [docId, socket.data.tokenHash]
+      );
+      if (rows.length === 0) {
+        return ack({ error: 'not_found' });
+      }
+    } catch (err) {
+      logError('storage error', err);
+      return ack({ error: 'unavailable' });
+    }
+    socket.join('doc:' + docId);
+    ack({ ok: true });
+  });
+
+  // edit { docId, base, from, to, text }: relayed to the other members of the room, only from a
+  // socket that joined it. No database access, so relaying keeps working during a database outage.
+  socket.on('edit', (msg) => {
+    if (!msg || typeof msg.docId !== 'string' || !socket.rooms.has('doc:' + msg.docId)) {
+      return;
+    }
+    const { docId, base, from, to, text } = msg;
+    if (typeof base !== 'string' || !hashPattern.test(base) || !Number.isInteger(from) || !Number.isInteger(to) ||
+        from < 0 || to < from || typeof text !== 'string') {
+      return;
+    }
+    socket.to('doc:' + docId).emit('edit', { docId, base, from, to, text });
+  });
+});
+
+// Session sweep (B2): logout disconnects sockets through Redis, and the handshake checks the session only
+// once, so a socket can outlive its session (logout while Redis is down, expiry while connected). Every
+// SESSION_SWEEP_MS (default 60 s) each replica checks the sessions of its own sockets with ONE query and
+// disconnects the sockets whose session is gone or expired. If the query fails, nobody is disconnected
+// (a database outage must not end live editing, P2-D3c).
+const sweepMs = Number(process.env.SESSION_SWEEP_MS) || 60000;
+
+async function sweepSessions() {
+  const sockets = [...io.of('/').sockets.values()];
+  if (sockets.length === 0) {
+    return;
+  }
+  const hashes = [...new Set(sockets.map((s) => s.data.tokenHash))];
+  let rows;
+  try {
+    ({ rows } = await pool.query('SELECT token_hash FROM sessions WHERE token_hash = ANY($1) AND expires_at > now()', [hashes]));
+  } catch (err) {
+    logError('session sweep skipped', err);
+    return;
+  }
+  const live = new Set(rows.map((r) => r.token_hash));
+  let closed = 0;
+  for (const socket of sockets) {
+    if (!live.has(socket.data.tokenHash)) {
+      socket.disconnect(true);
+      closed++;
+    }
+  }
+  if (closed > 0) {
+    log('info', { msg: 'session sweep', disconnected: closed });
+  }
+}
+
+setInterval(sweepSessions, sweepMs).unref();
+
+// Cross-replica fan-out through Redis pub/sub, as a SOFT dependency (P2-D3): the app starts and serves
+// without Redis, local delivery never waits for a publish, and publishes are not queued while Redis is
+// down (they fail at once and are counted). Without REDIS_URL (local development) there is no fan-out.
+let pubsubErrors = 0;
+let lastRedisLog = 0;
+
+function setupRedis(url) {
+  const reconnectStrategy = (retries) => Math.min(100 * 2 ** retries, 5000) + Math.floor(Math.random() * 250);
+  // Publisher: no offline queue, so publishes fail at once while Redis is unreachable; a bounded command
+  // queue, so a hung Redis (paused: TCP still accepts data, no replies) cannot grow memory without limit.
+  const pub = createClient({
+    url,
+    disableOfflineQueue: true,
+    commandsQueueMaxLength: 1000,
+    socket: { reconnectStrategy, connectTimeout: 2000 }
+  });
+  // Subscriber: keeps its few SUBSCRIBE commands queued until Redis is reachable; it never publishes.
+  const sub = createClient({ url, socket: { reconnectStrategy, connectTimeout: 2000 } });
+  for (const [role, client] of [['pub', pub], ['sub', sub]]) {
+    client.on('error', (err) => {
+      pubsubErrors++;
+      if (Date.now() - lastRedisLog > 10000) {
+        lastRedisLog = Date.now();
+        logError('redis ' + role + ' error (cross-replica real-time degraded)', err);
+      }
+    });
+    client.on('ready', () => log('info', { msg: 'redis ' + role + ' ready' }));
+  }
+  // The adapter does not wait for (or catch) its publishes; a rejected publish is counted here
+  // instead of becoming an unhandled rejection that would end the process.
+  const rawPublish = pub.publish.bind(pub);
+  pub.publish = (channel, message) =>
+    rawPublish(channel, message).catch(() => {
+      pubsubErrors++;
+    });
+  // The adapter does not catch its SUBSCRIBE promises either; a failed one (Redis lost between the
+  // command and its reply) is counted and retried, instead of ending the process.
+  for (const method of ['subscribe', 'pSubscribe']) {
+    const raw = sub[method].bind(sub);
+    const call = (...args) =>
+      raw(...args).catch(() => {
+        pubsubErrors++;
+        setTimeout(() => call(...args), 1000).unref();
+      });
+    sub[method] = call;
+  }
+  pub.connect().catch(() => {});
+  sub.connect().catch(() => {});
+  // Watchdog: a hung Redis produces no error event, so it is detected by a PING that gets no answer.
+  setInterval(async () => {
+    if (!pub.isReady) {
+      return;
+    }
+    let timer;
+    const timeout = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('no answer to PING within 2 s')), 2000);
+    });
+    try {
+      await Promise.race([pub.ping(), timeout]);
+    } catch (err) {
+      pub.emit('error', err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }, 2000).unref();
+  io.adapter(createAdapter(pub, sub));
+  return { pub, sub };
+}
+
+const redis = process.env.REDIS_URL ? setupRedis(process.env.REDIS_URL) : null;
+
+server.listen(port, () => {
+  log('info', { msg: 'CollabDocs running', port: Number(port), realtimeFanout: redis ? 'redis' : 'local only' });
 });
 
 process.on('SIGTERM', () => {
   log('info', { msg: 'shutting down' });
-  server.close(() => {
+  // Closes the sockets and the HTTP server.
+  io.close(() => {
     pool.end().then(() => process.exit(0), () => process.exit(1));
   });
 });

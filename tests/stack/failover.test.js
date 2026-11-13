@@ -4,6 +4,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { compose, freshStack, inspect, sleep, waitFor, status, baseUrl } = require('../helpers/compose');
 const { api } = require('../helpers/http');
+const { io } = require('socket.io-client');
+const { connected, join, record, closeAll, until } = require('../helpers/realtime');
+
+test.after(closeAll);
 
 const client = api(baseUrl);
 // A replica is up when its /healthz answers 200 (the process runs and the database answers).
@@ -146,4 +150,41 @@ test('hung replica (paused): the first requests wait for the proxy timeout, then
     await compose(['unpause', 'app1']);
   }
   assert.notEqual(await waitFor(replicaUp('app1'), 30000), null, 'replica serves again after unpause');
+});
+
+test('real-time: a socket on a crashed replica reconnects through nginx and receives edits again', async () => {
+  const doc = await setup();
+  const cookie = await client.cookie();
+  // Place the socket on app1: app2 is stopped while it connects through nginx.
+  await compose(['stop', 'app2']);
+  const socket = io(baseUrl, {
+    transports: ['websocket'],
+    extraHeaders: { cookie, origin: baseUrl },
+    reconnectionDelay: 200,
+    reconnectionDelayMax: 1000,
+    forceNew: true
+  });
+  const joins = [];
+  // Like doc.html: join the document room on every (re)connect.
+  socket.on('connect', () => socket.emit('join', { docId: doc.id }, (ack) => joins.push(ack)));
+  const received = record(socket, ['edit']);
+  try {
+    assert.ok(await until(() => joins.length === 1, 10000), 'joined on app1');
+    await compose(['start', 'app2']);
+    assert.notEqual(await waitFor(replicaUp('app2'), 60000), null, 'app2 is back');
+    const peer = await connected(baseUrl + '/_replica/app2', cookie, { origin: baseUrl });
+    assert.deepEqual(await join(peer, doc.id), { ok: true });
+
+    const t0 = Date.now();
+    await compose(['exec', '-T', 'app1', 'sh', '-c', 'kill -9 $(pidof node)']).catch(() => {});
+    assert.ok(await until(() => joins.length === 2, 20000), 'reconnected and joined again: ' + JSON.stringify(joins));
+    console.log('real-time reconnect after a replica crash: ' + (Date.now() - t0) + ' ms');
+    assert.deepEqual(joins, [{ ok: true }, { ok: true }]);
+    peer.emit('edit', { docId: doc.id, base: 'a'.repeat(64), from: 0, to: 0, text: 'after failover' });
+    assert.ok(await until(() => received.length === 1, 5000), 'edits arrive again');
+    assert.equal(received[0].msg.text, 'after failover');
+  } finally {
+    socket.close();
+  }
+  assert.notEqual(await waitFor(replicaUp('app1'), 60000), null, 'app1 restarted by Docker');
 });

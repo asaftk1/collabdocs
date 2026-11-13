@@ -1,6 +1,6 @@
 # CollabDocs
 
-A collaborative document editor, built in phases. This README covers the Phase 1 platform (nginx in front of two stateless app replicas, backed by PostgreSQL on a named Docker volume) and, from Phase 2, accounts and per-user documents.
+A collaborative document editor, built in phases. This README covers the Phase 1 platform (nginx in front of two stateless app replicas, backed by PostgreSQL on a named Docker volume) and, from Phase 2, accounts, per-user documents and live updates between open editors (Socket.IO, with Redis between the replicas).
 
 ## Prerequisites
 
@@ -30,7 +30,7 @@ Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (lette
 
 **Another stack on the same machine.** The stack is named after the directory it runs from (`collabdocs`) and listens on `HTTP_PORT` (default 3000). If another CollabDocs stack runs on this machine, starting this one would recreate its containers and fail on the port. Before the first start, set a distinct `COMPOSE_PROJECT_NAME` and `HTTP_PORT` in `.env`.
 
-The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, the schema step, both app replicas and nginx are healthy.
+The two extra lines make the backup service run as you (`BACKUP_UID` and `BACKUP_GID` from `id -u` and `id -g`; 1000 is only a default) and create the dump directory yourself (see Backups). The start command returns when the database, Redis, the schema step, both app replicas and nginx are healthy.
 
 ## Operate
 
@@ -70,6 +70,14 @@ Example with `curl`:
 curl -c jar -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"a long password"}' http://localhost:3000/api/auth/register
 curl -b jar http://localhost:3000/api/docs
 ```
+
+### Live updates (Phase 2)
+
+- An open document receives the edits made in your other tabs or devices within a fraction of a second, without a reload. Saving is unchanged: autosave about 1 s after typing stops, and the version check (`409`) decides when two tabs saved different text.
+- If two tabs edit at the same time, each keeps its own text and shows "Edited in another tab; checked on save"; the first save wins and the other tab gets the usual conflict banner. Unsaved text is always kept in the browser as a draft.
+- If saving fails because storage is unavailable (`503`), the page shows "Storage unavailable, retrying" and retries by itself.
+- The channel is Socket.IO over WebSocket at `/socket.io/` (and `/_replica/appN/socket.io/`). It needs the session cookie and a same-origin page; logout closes the session's sockets, and every 60 s each replica also closes sockets whose session was deleted or expired (`SESSION_SWEEP_MS`).
+- **Redis** (`redis` service, pub/sub only, no data stored) carries live updates between `app1` and `app2`. If Redis is down or hangs, tabs connected to the same replica still update each other, saving and everything else keep working, and the replicas log `cross-replica real-time degraded`; tabs on different replicas see each other's text again after their next save or reload. The apps do not wait for Redis at start.
 
 ### Health and metrics
 
@@ -124,4 +132,5 @@ Data written after the chosen dump is lost (at most one interval, if the newest 
 - A replica whose process crashes is restarted by Docker automatically (about 1 s). A replica that is stopped or killed by an operator (`docker stop`, `docker kill`, `docker compose stop`) is not restarted: Docker treats that as intentional.
 - A replica that hangs is routed around by nginx but is not restarted automatically; an operator has to restart it. The first request that reaches a hung replica waits the 5 s proxy timeout and is then retried on the other replica (`GET` and `PUT`). A `POST` (document creation) is deliberately not retried: if the first attempt had already been applied, a retry would create a duplicate document. So that one request can return `504`, and the client can simply create the document again.
 - nginx looks up the addresses of `app1` and `app2` only when it starts. Compose restarts nginx automatically whenever it recreates a replica. If a replica comes back with a different address by another route (for example a Docker restart-policy restart after both replicas went down), run `docker compose restart nginx`.
+- Live updates: Redis is a single node without persistence. While it is down, tabs on different replicas do not see each other's live edits (saves still work). After a Redis hang (not a stop), edits sent during the hang can arrive late; the page applies an edit only on top of the exact text it was made from, so a late edit never overwrites text.
 - Host-loss recovery takes longer than 60 seconds, and works only if the dumps were copied off the host (see Backups). Anything written after the last dump is lost.

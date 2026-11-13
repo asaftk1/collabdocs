@@ -6,7 +6,17 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 const { webcrypto } = require('node:crypto');
+const { io: ioClient } = require('socket.io-client');
 const { client } = require('./http');
+
+// Phase 2b: real Socket.IO clients opened by editor pages; closeEditors() ends them after a test file.
+const openSockets = new Set();
+function closeEditors() {
+  for (const s of openSockets) {
+    s.disconnect();
+  }
+  openSockets.clear();
+}
 
 const html = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'doc.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
@@ -96,6 +106,7 @@ async function openEditor(docId, options = {}) {
   const log = { reloads: 0, navigations: [] };
 
   const cookiePromise = options.cookie !== undefined ? Promise.resolve(options.cookie) : client.cookie();
+  const cookieNow = await cookiePromise;
 
   function trackedFetch(url, opts = {}) {
     const method = opts.method || 'GET';
@@ -107,8 +118,9 @@ async function openEditor(docId, options = {}) {
     });
     // A browser sends the session cookie on same-origin requests by itself; this harness adds it.
     // options.cookie: a fixed cookie (null = signed out); default: the test process's shared user.
+    const stub = options.respond && options.respond(method, url, opts);
     const run = () => {
-      const p = cookiePromise.then((cookie) =>
+      const p = stub ? Promise.resolve(stub) : cookiePromise.then((cookie) =>
         fetch(client.base + url, { ...opts, headers: { ...(opts.headers || {}), ...(cookie ? { cookie } : {}) } })
       );
       pending.add(p);
@@ -150,6 +162,7 @@ async function openEditor(docId, options = {}) {
     },
     clearTimeout: (timerId) => timers.delete(timerId),
     URLSearchParams,
+    TextEncoder,
     crypto: webcrypto,
     JSON,
     Date,
@@ -160,6 +173,20 @@ async function openEditor(docId, options = {}) {
   };
   if (options.noStorage !== true) {
     context.localStorage = storage;
+  }
+  // options.realtime: give the page a real Socket.IO client (the browser gets it from a script tag).
+  // options.realtime.base: where it connects, e.g. the entry point or base + '/_replica/app1'.
+  // The browser would send the cookie and its Origin by itself; the harness adds both headers.
+  // options.respond(method, url): return a fake Response to stub a call (for example a 503).
+  if (options.realtime) {
+    const target = new URL((options.realtime.base || client.base) + '/');
+    context.io = (opts) => {
+      const headers = { origin: options.realtime.origin || new URL(client.base).origin };
+      if (cookieNow) headers.cookie = cookieNow;
+      const s = ioClient(target.origin, { ...opts, path: target.pathname + 'socket.io/', extraHeaders: headers, forceNew: true });
+      openSockets.add(s);
+      return s;
+    };
   }
   context.window = context;
   vm.createContext(context);
@@ -174,6 +201,22 @@ async function openEditor(docId, options = {}) {
     content: elements.content,
     title: elements.title,
     puts: () => requests.filter((r) => r.method === 'PUT'),
+    gets: () => requests.filter((r) => r.method === 'GET'),
+    // Phase 2b: page state for assertions
+    state: () => vm.runInContext('({ version, localDirty, diverged, joined, conflict, lastSavedContent })', context),
+    socket: () => vm.runInContext('socket', context),
+    // wait (real time) until check() is true; socket events arrive asynchronously
+    async waitFor(check, timeoutMs = 5000) {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        await editor.idle();
+        if (check()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return false;
+    },
+    bannerKinds: () => elements.banners.children.map((c) => c.className.replace('banner ', '')),
+    hash: (text) => vm.runInContext('sha256Hex', context)(text),
 
     // wait until every network call and the code that follows it has finished
     async idle() {
@@ -211,6 +254,8 @@ async function openEditor(docId, options = {}) {
     unload() {
       const event = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
       (listeners.beforeunload || []).forEach((fn) => fn(event));
+      // Phase 2b: the harness models a confirmed leave, so the page also gets pagehide.
+      (listeners.pagehide || []).forEach((fn) => fn({}));
       return event;
     },
     // visible banner texts, and a button finder
@@ -255,4 +300,4 @@ async function openEditor(docId, options = {}) {
   return editor;
 }
 
-module.exports = { openEditor, memoryStorage, brokenStorage };
+module.exports = { openEditor, memoryStorage, brokenStorage, closeEditors };

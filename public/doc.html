@@ -9,6 +9,7 @@
     textarea { width: 100%; height: 70vh; padding: 0.5rem; font-size: 1rem; box-sizing: border-box; }
     .banner { border: 1px solid #c9a227; background: #fff7d6; padding: 0.6rem 0.8rem; margin: 0 0 0.8rem; }
     .banner.conflict { border-color: #b3261e; background: #fde7e5; }
+    .banner.diverged, .banner.retrying { border-color: #8a8a8a; background: #f2f2f2; font-size: 0.9rem; }
     .banner button { margin: 0.4rem 0.5rem 0 0; font-size: 0.95rem; }
   </style>
 </head>
@@ -18,6 +19,8 @@
   <div id="banners"></div>
   <textarea id="content" disabled></textarea>
 
+  <!-- Phase 2b: Socket.IO client, served by the app's Socket.IO server. Without it the page works as in Phase 1. -->
+  <script src="/socket.io/socket.io.min.js"></script>
   <script>
     const id = new URLSearchParams(location.search).get('id');
     const titleEl = document.getElementById('title');
@@ -29,14 +32,77 @@
     const draftPrefix = 'collabdocs:draft:' + id + ':';
     const draftKey = draftPrefix + tabId;
 
-    let version = null;          // version of the document as last seen on the server
-    let lastSavedContent = '';   // content the server has for that version
+    let version = null;          // the stored version this tab's text descends from
+    let lastSavedContent = '';   // stored content at that version, or null when only its hash is known
     let saveTimer = null;
     let inFlight = false;        // at most one PUT in flight per tab
     let savePending = false;     // a save was requested while a PUT was in flight
     let conflict = false;        // a 409 was received: autosave is stopped
-    let leaving = false;         // the user chose "Reload (discard mine)"
+    let leaving = false;         // the page is being left on purpose (reload, login)
+    let retryCount = 0;          // P2-S3: consecutive failed saves (503 or network error)
     const banners = {};
+
+    // ----- Phase 2b real-time state (P2-D3b, rules R1-R6) -----
+    let localDirty = false;      // set ONLY by local input; cleared by an own 200 with no input since
+    let inputSeq = 0;            // counts local input events
+    let diverged = false;        // R3: a remote edit could not be applied while this tab had unsaved input
+    let lineage = new Set();     // R6: text hashes held since the last own input or own save
+    let shadow = '';             // the text peers were last told about (base of the next outgoing delta)
+    let socket = null;
+    let joined = false;
+    let sendTimer = null;
+    let remoteSeq = 0;           // counts applied remote deltas
+    let resyncInFlight = false;
+    let resyncCooling = false;
+    let resyncWanted = false;
+    let reconnects = 0;
+
+    // ----- SHA-256 of the UTF-8 text, hex (the same function as node:crypto on the server) -----
+    // Synchronous on purpose: R1 and R6 compare hashes at the moment an event arrives.
+    const SHA_K = [];
+    const SHA_H = [];
+    (() => {
+      const frac = (x) => ((x - Math.floor(x)) * 4294967296) >>> 0;
+      for (let n = 2, found = 0; found < 64; n++) {
+        let prime = true;
+        for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+        if (!prime) continue;
+        if (found < 8) SHA_H.push(frac(Math.sqrt(n)));
+        SHA_K.push(frac(Math.cbrt(n)));
+        found++;
+      }
+    })();
+    function sha256Hex(text) {
+      const bytes = new TextEncoder().encode(text);
+      const total = ((bytes.length + 9 + 63) >> 6) << 6;
+      const buf = new Uint8Array(total);
+      buf.set(bytes);
+      buf[bytes.length] = 0x80;
+      const view = new DataView(buf.buffer);
+      const bits = bytes.length * 8;
+      view.setUint32(total - 8, Math.floor(bits / 4294967296));
+      view.setUint32(total - 4, bits >>> 0);
+      const h = SHA_H.slice();
+      const w = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let off = 0; off < total; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
+        for (let i = 16; i < 64; i++) {
+          const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+          const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+        }
+        let [a, b, c, d, e, f, g, hh] = h;
+        for (let i = 0; i < 64; i++) {
+          const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) | 0;
+          const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+          hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+        }
+        h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+        h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+      }
+      return h.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+    }
 
     // ----- draft backup in localStorage (every access is guarded: the page works without storage) -----
     // All drafts stored for this document, by any tab: [{ key, content, baseVersion, savedAt, tabId }].
@@ -59,14 +125,31 @@
       return found;
     }
 
+    // Returns false when the draft could not be stored (no storage).
     function writeDraft(content) {
       try {
         localStorage.setItem(draftKey, JSON.stringify({
-          content, baseVersion: version, savedAt: new Date().toISOString(), tabId
+          content, baseVersion: version, savedAt: new Date().toISOString(), tabId, aliveAt: Date.now()
         }));
+        return true;
       } catch (err) {
-        // no storage: no draft backup
+        return false; // no storage: no draft backup
       }
+    }
+
+    // An open tab refreshes aliveAt on its own draft every 5 s, so another tab can tell a live tab's
+    // unsaved text (never offered, never removed) from a draft left by a closed tab.
+    const draftAliveMs = 15000;
+    function keepDraftAlive() {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          localStorage.setItem(draftKey, JSON.stringify({ ...JSON.parse(raw), aliveAt: Date.now() }));
+        }
+      } catch (err) {
+        // no storage
+      }
+      setTimeout(keepDraftAlive, 5000);
     }
 
     function removeKey(key) {
@@ -89,11 +172,12 @@
       }
     }
 
-    function showBanner(kind, message, buttons) {
+    // role "alert" interrupts a screen reader; "status" is the quiet, non-blocking kind.
+    function showBanner(kind, message, buttons, role) {
       removeBanner(kind);
       const box = document.createElement('div');
       box.className = 'banner ' + kind;
-      box.setAttribute('role', 'alert');
+      box.setAttribute('role', role || 'alert');
       const text = document.createElement('div');
       text.textContent = message;
       box.appendChild(text);
@@ -108,9 +192,33 @@
       banners[kind] = box;
     }
 
+    // ----- R6 lineage -----
+    function resetLineage(text) {
+      lineage = new Set([sha256Hex(text)]);
+    }
+
+    function addLineage(hash) {
+      lineage.add(hash);
+      if (lineage.size > 256) {
+        lineage.delete(lineage.values().next().value);
+      }
+    }
+
+    // The text now equals the stored text at `doc.version` (page load, or an R2 resync).
+    function takeServerText(doc) {
+      contentEl.value = doc.content;
+      version = doc.version;
+      lastSavedContent = doc.content;
+      shadow = doc.content;
+      localDirty = false;
+      diverged = false;
+      removeBanner('diverged');
+      resetLineage(doc.content);
+    }
+
     // ----- saving -----
     function dirty() {
-      return contentEl.value !== lastSavedContent;
+      return localDirty && contentEl.value !== lastSavedContent;
     }
 
     function scheduleSave() {
@@ -122,11 +230,23 @@
       conflict = true;
       clearTimeout(saveTimer);
       saveTimer = null;
+      removeBanner('retrying');
+      removeBanner('diverged');
       showBanner(
         'conflict',
         'This document was changed by someone else. Your text is not saved.',
         [['Copy my text', copyText], ['Reload (discard mine)', reloadDiscardingMine]]
       );
+    }
+
+    // P2-S3: a 503 or a network error is shown as a quiet status and the save is retried with jittered
+    // backoff (same version, current text). It is never treated as a logout; the draft keeps the text.
+    function scheduleRetry() {
+      const base = Math.min(1000 * 2 ** retryCount, 30000);
+      retryCount++;
+      showBanner('retrying', 'Storage unavailable, retrying. Your text is kept in this browser.', [], 'status');
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => save(false), Math.round(base * (0.8 + Math.random() * 0.4)));
     }
 
     async function save(keepalive) {
@@ -140,10 +260,18 @@
         return;
       }
       const content = contentEl.value;
+      if (!localDirty) {
+        return;
+      }
       if (content === lastSavedContent) {
+        // Typed and undone before the save: the text is the stored text at `version` again.
+        localDirty = false;
+        resetLineage(content);
+        clearOwnDraft();
         return;
       }
       writeDraft(content);
+      const seq = inputSeq;
       inFlight = true;
       savePending = false;
       try {
@@ -156,9 +284,21 @@
         inFlight = false;
         if (res.ok) {
           const doc = await res.json();
+          // The sent text is now the stored text at doc.version: the base is known exactly again,
+          // so the diverged state ends here (and on a GET that replaces the text, nowhere else).
           version = doc.version;
           lastSavedContent = content;
-          clearOwnDraft();
+          diverged = false;
+          removeBanner('diverged');
+          resetLineage(content);
+          if (inputSeq === seq || contentEl.value === content) {
+            localDirty = false; // nothing new since the PUT, or the new input was undone
+          }
+          retryCount = 0;
+          removeBanner('retrying');
+          if (contentEl.value === content) {
+            clearOwnDraft(); // R4: removed only when the saved text is the current text
+          }
           if (savePending && dirty()) {
             await save(false);
           }
@@ -166,14 +306,16 @@
           showConflict();
         } else if (res.status === 401) {
           goToLogin();
+        } else if (res.status === 503) {
+          if (!keepalive) scheduleRetry();
         } else {
-          // Phase 0 behavior for other failures: report, no retry. The draft stays.
+          // Other failures (400, 404, 413): report, no retry. The draft stays.
           alert('Save failed (' + res.status + ')');
         }
       } catch (err) {
         inFlight = false;
         console.error(err);
-        alert('Save failed');
+        if (!keepalive) scheduleRetry();
       }
     }
 
@@ -187,10 +329,17 @@
       }
     }
 
-    // Phase 2a: the session is gone. The unsent text is already in the draft (written before each
-    // PUT), so leaving for the login page loses nothing; the draft is offered again on return.
+    // The session is gone. The unsent text is already in the draft (R4: written on every input), so
+    // leaving for the login page loses nothing; the draft is offered again on return.
     function goToLogin() {
-      leaving = true; // no "leave site?" prompt: the draft keeps the text
+      if (leaving) {
+        return;
+      }
+      // No "leave site?" prompt when the draft keeps the text; without storage the browser still asks.
+      leaving = !dirty() || writeDraft(contentEl.value);
+      if (socket) {
+        socket.disconnect();
+      }
       location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
     }
 
@@ -200,10 +349,189 @@
       location.reload();
     }
 
+    // ----- real-time: outgoing deltas (throttled to one per 100 ms) -----
+    // A delta replaces shadow[from, to) with text; base is the hash of the whole shadow before it.
+    function diff(before, after) {
+      let start = 0;
+      const max = Math.min(before.length, after.length);
+      while (start < max && before[start] === after[start]) start++;
+      let end = 0;
+      while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+      // Never cut a surrogate pair (an emoji is two UTF-16 units): a lone half does not survive the
+      // cross-replica encoding. Move the cut points outward to whole characters.
+      const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+      const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
+      if (start > 0 && isHigh(before.charCodeAt(start - 1))) start--;
+      if (end > 0 && isLow(before.charCodeAt(before.length - end))) end--;
+      return { from: start, to: before.length - end, text: after.slice(start, after.length - end) };
+    }
+
+    function scheduleSend() {
+      if (!joined || sendTimer !== null) {
+        return;
+      }
+      sendTimer = setTimeout(sendDelta, 100);
+    }
+
+    function sendDelta() {
+      sendTimer = null;
+      if (!joined || conflict) {
+        return;
+      }
+      const text = contentEl.value;
+      if (text === shadow) {
+        return;
+      }
+      const d = diff(shadow, text);
+      socket.emit('edit', { docId: id, base: sha256Hex(shadow), from: d.from, to: d.to, text: d.text });
+      shadow = text;
+    }
+
+    // ----- real-time: incoming deltas (R1-R3) -----
+    function onRemoteEdit(msg) {
+      if (!msg || msg.docId !== id || version === null || conflict) {
+        return;
+      }
+      if (diverged && !localDirty) {
+        requestResync(); // clean again (input undone): R2 allows a GET, and a GET ends the divergence
+        return;
+      }
+      if (localDirty || diverged) {
+        // R1 does not apply to a tab with unsaved input; R3: the texts have diverged. Each tab keeps
+        // its text and its autosave; the conditional PUT decides (R5).
+        if (!diverged) {
+          diverged = true;
+          showBanner('diverged', 'Edited in another tab; checked on save.', [], 'status');
+        }
+        return;
+      }
+      const text = contentEl.value;
+      if (msg.base !== sha256Hex(text) || msg.to > text.length) {
+        requestResync(); // R3 for a clean tab: resync by GET (R2)
+        return;
+      }
+      // R1: clean tab, matching base.
+      const next = text.slice(0, msg.from) + msg.text + text.slice(msg.to);
+      const start = contentEl.selectionStart;
+      const end = contentEl.selectionEnd;
+      contentEl.value = next;
+      if (typeof contentEl.setSelectionRange === 'function' && typeof start === 'number') {
+        const move = (pos) => (pos <= msg.from ? pos : pos >= msg.to ? pos + msg.text.length - (msg.to - msg.from) : msg.from + msg.text.length);
+        contentEl.setSelectionRange(move(start), move(end));
+      }
+      shadow = next;
+      remoteSeq++;
+      addLineage(sha256Hex(next));
+    }
+
+    // R6: adopt a stored version only if this tab is clean, not diverged, and its text is exactly the
+    // stored text at that version plus remote deltas applied on matching bases.
+    function onSaved(msg) {
+      if (!msg || msg.docId !== id || conflict || localDirty || diverged || !lineage.has(msg.hash)) {
+        return;
+      }
+      version = msg.version;
+      lastSavedContent = msg.hash === sha256Hex(contentEl.value) ? contentEl.value : null;
+      resetLineage(contentEl.value);
+    }
+
+    // R2: a GET may replace the text only of a clean tab. At most one resync per second.
+    function requestResync() {
+      if (localDirty || conflict) {
+        return;
+      }
+      if (resyncInFlight || resyncCooling) {
+        resyncWanted = true;
+        return;
+      }
+      resync();
+    }
+
+    async function resync() {
+      resyncInFlight = true;
+      resyncWanted = false;
+      resyncCooling = true;
+      setTimeout(() => {
+        resyncCooling = false;
+        if (resyncWanted) requestResync();
+      }, 1000);
+      const seqAtStart = inputSeq;
+      const remoteAtStart = remoteSeq;
+      let res;
+      try {
+        res = await fetch('/api/docs/' + id);
+      } catch (err) {
+        resyncInFlight = false;
+        return;
+      }
+      resyncInFlight = false;
+      if (res.status === 401) {
+        goToLogin();
+        return;
+      }
+      if (!res.ok) {
+        return;
+      }
+      const doc = await res.json();
+      if (localDirty || conflict || inputSeq !== seqAtStart || remoteSeq !== remoteAtStart || doc.version < version) {
+        return; // never replace text that changed while the GET was out, nor go back to an older version
+      }
+      takeServerText(doc);
+    }
+
+    // ----- real-time: connection (P2-D3c) -----
+    const backoff = (n) => Math.round(Math.min(1000 * 2 ** n, 15000) * (0.5 + Math.random()));
+
+    function join() {
+      socket.emit('join', { docId: id }, (ack) => {
+        if (ack && ack.ok) {
+          joined = true;
+          reconnects = 0;
+          requestResync(); // catch up on anything missed before (re)joining; only if clean
+          if (contentEl.value !== shadow) scheduleSend();
+        } else if (ack && ack.error === 'unavailable') {
+          setTimeout(() => { if (socket.connected) join(); }, backoff(reconnects++));
+        }
+        // "not_found": no real-time for this page; saving works as before.
+      });
+    }
+
+    function connectRealtime() {
+      if (typeof io !== 'function') {
+        return; // the Socket.IO client did not load: the page works without real-time
+      }
+      socket = io({ transports: ['websocket'], reconnectionDelay: 1000, reconnectionDelayMax: 10000, randomizationFactor: 0.5 });
+      socket.on('connect', join);
+      socket.on('disconnect', (reason) => {
+        joined = false; // the client reconnects by itself (with jittered backoff), then joins again
+        if (reason === 'io server disconnect' && !leaving) {
+          // Closed by the server (logout of this session): not retried by the client itself. One
+          // reconnect tells the page whether the session is gone ("unauthorized" -> login page).
+          setTimeout(() => socket.connect(), backoff(reconnects++));
+        }
+      });
+      socket.on('connect_error', (err) => {
+        const code = err && err.data && err.data.code;
+        if (code === 'unauthorized') {
+          // Also used for an Origin mismatch (for example a proxy that rewrites Host): only a session
+          // that is really gone sends the user to login, otherwise the page works without real-time.
+          fetch('/api/auth/me').then((res) => { if (res.status === 401) goToLogin(); }, () => {});
+        } else if (code === 'unavailable') {
+          // A rejected handshake is not retried by the client itself.
+          setTimeout(() => socket.connect(), backoff(reconnects++));
+        }
+      });
+      socket.on('edit', onRemoteEdit);
+      socket.on('saved', onSaved);
+    }
+
     // ----- draft offered on page load -----
     function offerDraft(doc) {
       const differing = [];
       allDrafts().forEach((d) => {
+        if (d.tabId !== tabId && typeof d.aliveAt === 'number' && Date.now() - d.aliveAt < draftAliveMs) {
+          return; // another tab that is still open: its unsaved text is not ours to offer or remove
+        }
         if (typeof d.content !== 'string' || d.content === doc.content) {
           removeKey(d.key); // unreadable, or already saved on the server: nothing to offer
         } else {
@@ -223,10 +551,9 @@
         [
           ['Restore my unsaved draft', () => {
             contentEl.value = draft.content;
-            writeDraft(draft.content); // kept under this tab's own entry until it is saved
             differing.forEach((d) => removeKey(d.key));
             removeBanner('draft');
-            scheduleSave(); // an ordinary save: it uses the current server version
+            localInput(); // an ordinary local edit: kept as this tab's draft, saved with the current version
           }],
           ['Discard draft', () => {
             differing.forEach((d) => removeKey(d.key));
@@ -236,9 +563,30 @@
       );
     }
 
-    contentEl.addEventListener('input', () => {
+    // Every local change of the text (typing, or restoring a draft).
+    function localInput() {
+      inputSeq++;
+      localDirty = true;
+      lineage = new Set();
+      writeDraft(contentEl.value); // R4: the draft is written on every input
       if (!conflict) {
         scheduleSave();
+        scheduleSend();
+      }
+    }
+
+    contentEl.addEventListener('input', localInput);
+
+    // The page is really going away (closed, reloaded, navigated): its draft is no longer a live tab's,
+    // so the next visit offers it.
+    window.addEventListener('pagehide', () => {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          localStorage.setItem(draftKey, JSON.stringify({ ...JSON.parse(raw), aliveAt: 0 }));
+        }
+      } catch (err) {
+        // no storage
       }
     });
 
@@ -278,11 +626,11 @@
       const doc = await res.json();
       titleEl.textContent = doc.title;
       document.title = doc.title + ' - CollabDocs';
-      contentEl.value = doc.content;
+      takeServerText(doc);
       contentEl.disabled = false;
-      version = doc.version;
-      lastSavedContent = doc.content;
       offerDraft(doc);
+      keepDraftAlive();
+      connectRealtime();
     })();
   </script>
 </body>

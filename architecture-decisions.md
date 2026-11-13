@@ -419,6 +419,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 - **Revisit when (DRAFT):** Phase 2 real-time sync replaces the 409 banner flow, or users lose drafts because `localStorage` is unavailable or cleared.
   - *Phase 2 status:* the banner flow is kept. The draft is now written on every input event (P2-D3b rule R4), and a 503 shows a quiet retry status instead of an alert (P2-S3).
   - *Later detail (from `phase1-handoff.md`, 1d):* draft keys are per tab (`collabdocs:draft:<id>:<tabId>`); Restore starts an ordinary autosave about 1 s later using the current version; only the newest leftover draft is offered (Restore removes the document's other drafts, Discard removes all of them).
+  - *Intentionally changed in Phase 2b (P2-S7 B8):* drafts of tabs that are still open are never offered or removed by another tab; "Restore removes the other drafts" and "Discard removes all of them" now apply only to drafts of closed tabs.
 
 ### Item 2. nginx failure detection (D1): **2B**
 - **Choice:** Passive checks only (open-source nginx has no active checks), plus a Docker healthcheck per replica for visibility and startup ordering.
@@ -505,7 +506,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 
 # Phase 2: Off-the-shelf capabilities (identity, real-time, monitoring)
 
-**Status: plan approved; sub-phase 2a done; implementation in progress (sub-phase 2b).**
+**Status: plan approved; sub-phase 2a done (committed); sub-phase 2b implemented, its decisions approved (P2-S7), waiting for the architect's browser check before commit.**
 - The **Choice** of every decision below was explicitly approved by the Software Architect on 2026-11-12, from the option analysis in `phase2-plan.md`. This includes the `diverged` reset rule and the full SHA-256 hash (checklist items 14 and 15).
 - The Phase 2 plan was approved on the same day: the target diagram (below), sub-phases 2a-2d, and the test plan in `phase2-plan.md` section 6.
 - **Why** is written from the plan's analysis.
@@ -656,6 +657,8 @@ Legend:
 
 Sub-phase 2a was completed and approved on 2026-11-12 (P2-S5, P2-S6).
 
+Sub-phase 2b was completed on 2026-11-13; its implementation decisions B1-B13 were approved the same day (P2-S7). The full suite passes. It is staged, not committed, until the architect's manual two-tab browser check.
+
 Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or more automated tests per acceptance criterion).
 
 ---
@@ -776,11 +779,12 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
 - **Choice:**
   - **Mechanism:** Socket.IO with `transports: ['websocket']` (no long-polling, so no sticky sessions), one room per document.
   - **Fan-out:** Redis 7 pub/sub through the Socket.IO Redis adapter, with no persistence. A **soft dependency**, with these client settings:
-    - offline queue disabled;
-    - an `error` listener on both pub and sub clients;
+    - offline queue disabled on the publisher (the subscriber keeps it, see P2-S7 B5);
+    - an `error` listener on both pub and sub clients, and a PING watchdog for a hung Redis (P2-S7 B6);
     - startup does not wait for Redis (the apps do not depend on Redis being healthy in Compose);
     - the local room emit never waits for the publish;
-    - a metric `realtime_pubsub_errors_total` and an alert `RealtimeFanoutDegraded`.
+    - a metric `realtime_pubsub_errors_total` and an alert `RealtimeFanoutDegraded` (built in 2c; in 2b the errors are counted and logged, P2-S7 B11).
+  - **Late replay after a hung Redis is accepted (P2-S7 B1).** A *stopped* Redis drops the publishes made during the outage. A *paused* (hung) Redis still accepts them on TCP and runs them when it resumes, so the other replica can receive outage edits late. This is harmless: a client applies a delta only if its base hash equals its own text (R1), so a stale delta is never applied on a mismatched base.
   - **nginx:** a `location /socket.io/` with HTTP/1.1 Upgrade headers and `proxy_read_timeout` ≥ 60 s; raised `worker_connections` and `worker_rlimit_nofile`; per-replica paths `/_replica/app1|app2/socket.io/` for tests.
   - **Client:** reconnect with jittered backoff.
 - **Why:**
@@ -788,7 +792,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - The websocket-only transport keeps P1-D1's round-robin and passive failover unchanged.
   - **Fan-out math:** 400 typists at MVP peak × ≤ 10 deltas/s = 4,000 msgs/s; at 10x, 40,000 msgs/s. With 100-200 B deltas that is 0.4-0.8 MB/s and 4-8 MB/s. One Redis node handles about 100,000 msgs/s.
   - Postgres LISTEN/NOTIFY would put that load on the database that holds the writes; NOTIFY serializes at commit.
-  - The soft-dependency settings mean a Redis outage degrades only cross-replica live updates. Persistence and same-replica peers keep working (Resilience, ranked second).
+  - The soft-dependency settings mean a Redis outage degrades only cross-replica live updates. Persistence and same-replica peers keep working (Resilience, ranked second). `stack/realtime-redis-degraded.test.js` proves this for a stopped and for a paused Redis: same-replica delivery stays at baseline latency, both replicas stay up, REST and new handshakes work, memory stays flat.
   - **NFR4 sketch:** at 10x (about 15,000 sockets, 40,000 delta msgs/s, 4,000 writes/s) we add stateless app replicas behind nginx. Each holds a few thousand sockets at about 50 KB each, and no stickiness is needed. nginx descriptor limits are raised (two per socket). Fan-out moves to the sharded Redis adapter, so each replica receives only the rooms it hosts. Persistence stays at Phase 1's 4,000 writes/s on one Postgres. All of this is re-tuning, not re-architecture.
 - **Considered (DRAFT):**
   - **Mechanism:**
@@ -803,6 +807,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   1. **Protocol neutrality:** only Socket.IO clients can join.
   2. **A single-container data tier:** Redis is a new component to run.
   3. **Cross-replica live updates during a Redis outage** (accepted degradation, detected by the alert).
+  4. **Timely-or-never delivery after a hung Redis:** outage edits can arrive late (P2-S7 B1); they are made harmless by R1, not prevented.
 - **Revisit when (DRAFT):** one Redis node passes about 50% CPU (move to the sharded adapter or Redis Cluster); the availability target needs a replicated or managed Redis; non-browser clients need the channel; or `stack/realtime-redis-degraded.test.js` cannot be made to pass (then Redis counts as a hard dependency in P2-D5).
 
 ---
@@ -869,12 +874,13 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - The server validates the session (the same lookup and status order as P2-D2b) and checks `Origin` against an allowlist.
   - On `join { docId }` it checks ownership before adding the socket to room `doc:<id>`.
   - On logout it disconnects that session's sockets on every replica (via Redis).
+  - **Session sweep (P2-S7 B2):** every 60 s each replica checks the sessions of its own sockets with one query and disconnects sockets whose session is gone or expired. This covers a logout while Redis is down and a session that expires while connected. If the query fails, nobody is disconnected.
   - The client redirects to login on `"unauthorized"` and reconnects with jittered backoff on `"unavailable"`, because Socket.IO does not reconnect by itself after a middleware rejection.
 - **Why:**
   - Same-origin, so the browser sends the cookie on the upgrade automatically, with no token handling in JavaScript.
   - The Origin check blocks cross-site WebSocket hijacking.
   - The ownership check on join enforces FR2 on the channel and gives AC6 its isolation.
-  - Disconnect on logout stops a long-lived socket from outliving its credential.
+  - Disconnect on logout stops a long-lived socket from outliving its credential; the sweep bounds the cases the logout broadcast misses to at most 60 s.
 - **Considered (DRAFT):**
   - **Cookie on the handshake (chosen).** Disadvantages: same-origin only.
   - **A token in the handshake query or auth payload.** The query lands in nginx access logs, and the payload needs a token readable by JavaScript (XSS exposure). Rejected.
@@ -933,6 +939,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - Components inside the app process count as 1.0: custom auth (P2-D2) and Socket.IO (P2-D3, bounded by the app).
   - Redis counts as 1.0 under the soft-dependency reading, and as 0.999 under the strict reading.
   - **Conclusion:** 99.85% (Redis soft) ≥ the B2C target of 99.5%, so **the target is met**. The 99.85% figure may be quoted only once `stack/realtime-redis-degraded.test.js` passes. The strict 99.75% is always shown alongside, and also meets the target.
+  - **Condition for the soft reading (reworded in 2b, P2-S7 B1):** while Redis is down or hung, the service keeps working: persistence, REST, new handshakes and local (same-replica) live delivery continue at baseline latency, and no replica restarts. The degraded-Redis test proves exactly this, for a stopped and for a paused Redis. The condition does **not** include "no late delivery": after a paused Redis resumes, outage edits can reach the other replica late; this is accepted because R1 never applies a delta on a mismatched base.
 
 | Combination | Product | Availability | Downtime/yr | B2C 99.5% (43.8 h) | B2B 99.9% (8.76 h) | B2G 99.95% (4.38 h) |
 |---|---|---|---|---|---|---|
@@ -1040,6 +1047,86 @@ Approved by the Software Architect at the end of sub-phase 2a.
 - **R4 (draft written on every input) and the P2-S3 "retrying" UX move to 2b,** together with the other `doc.html` changes.
 - **`COOKIE_SECURE` stays unset** in `docker-compose.yml`, because the stack serves plain HTTP (TLS is a known gap, P2-D2b) and a `Secure` cookie would never be sent back. Revisit when TLS is added: set it together with TLS.
 
+### P2-S7. Sub-phase 2b implementation choices (B1-B13)
+Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They refine P2-D3, P2-D3b, P2-D3c and P2-S3. Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **B1. Late replay after a hung (paused) Redis**
+  - **Choice:** accepted. The degraded-Redis test checks that local delivery continues during the outage, and that any late outage edit on the other replica arrives unchanged and in send order (for a stopped Redis: none at all). P2-D3 and P2-D5 state the behavior explicitly.
+  - **Why:** a paused Redis keeps its TCP connection open, so PUBLISH commands sit in its receive buffer and run on resume (measured: all 50 outage edits about 100 ms after recovery). They are harmless because of R1 (P2-D3b): a delta is applied only on its exact base text; a stale one makes the tab resync or diverge. No text is lost and nothing is persisted from a delta. Proven in the page by `ui-realtime` test (d) and mutation "R1 ignores the base".
+  - **Considered (DRAFT):**
+    - Drop stale messages with a send timestamp in `edit`. Advantages: no late arrivals. Disadvantages: changes contract C9, depends on clock agreement between clients, gain is cosmetic.
+    - Reset the Redis connection when the watchdog fires. Does not help: the commands are already inside Redis.
+  - **Tradeoff (DRAFT):** a peer on the other replica may see a burst of old edits (or a resync) a moment after Redis recovers.
+  - **Revisit when (DRAFT):** deltas stop being base-checked (for example a merge/CRDT model), or users report visible flicker after Redis incidents.
+- **B2. Session sweep**
+  - **Choice:** every `SESSION_SWEEP_MS` (60 s; 2 s on the test stack) each replica runs one query, `token_hash = ANY(<its sockets' hashes>) AND expires_at > now()`, and disconnects the sockets whose session is not returned. A failed query disconnects nobody.
+  - **Why:** the handshake checks the session once, and the logout broadcast travels through Redis. Without a sweep, a socket outlives its session after a logout during a Redis outage or an expiry while connected, and keeps receiving edits (P2-D3c, FR2, review finding 4). Cost: one indexed query per replica per minute, for up to a few thousand hashes (NFR4: about 7,500 per replica at 10x).
+  - **Considered (DRAFT):**
+    - Accept the gap. No cost, but a logged-out user keeps reading live edits until the socket drops.
+    - A database check on every `edit`. Immediate, but a database read per message (about 4,000/s at MVP peak) and edits would stop during a database outage, against P2-D3c. Rejected.
+  - **Tradeoff (DRAFT):** up to 60 s (plus a socket's reconnect) during which a dead session still receives edits; no revocation during a database outage.
+  - **Revisit when (DRAFT):** revocation must be immediate (for example account suspension), or the sweep query shows in database load.
+- **B3. Remote delta while the tab is dirty**
+  - **Choice:** a remote delta that arrives while the tab has unsaved local text sets `diverged`, even when its base matches.
+  - **Why:** applying it would mix a peer's edit into text that is about to be saved by this tab, which R1-R3 do not define; first save wins (P2-D3b) decides instead.
+  - **Considered (DRAFT):** apply it when the base matches (more live, but the base can only match by coincidence once the tab is dirty).
+  - **Tradeoff (DRAFT):** while two tabs type at the same time, neither sees the other's edits live; the "edited in another tab" notice shows.
+  - **Revisit when (DRAFT):** a merge model (OT/CRDT) is adopted.
+- **B4. Resync rate limit**
+  - **Choice:** at most one resync GET per second per tab; a stale GET result is discarded.
+  - **Why:** bounds REST load from base mismatches (P1 write/read sizing).
+  - **Considered (DRAFT):** no limit (a mismatch storm becomes a GET storm).
+  - **Tradeoff (DRAFT):** a tab that joins while another tab types continuously shows the stored text (up to about 2 s old) until the typist pauses.
+  - **Revisit when (DRAFT):** late joiners must see live text immediately (then send a snapshot on join).
+- **B5. Redis subscriber keeps its offline queue**
+  - **Choice:** only the publisher has no offline queue; the subscriber queues its few SUBSCRIBE commands until Redis is reachable, and failed subscribes are retried.
+  - **Why:** without the queue, subscriptions issued at boot while Redis is down are lost and cross-replica delivery never resumes; the queue holds a handful of commands, not messages.
+  - **Considered (DRAFT):** no offline queue on both clients (as first planned): breaks recovery.
+  - **Tradeoff (DRAFT):** none measurable; the subscriber's queue is bounded by the number of channels.
+  - **Revisit when (DRAFT):** the sharded adapter (many channels) is adopted.
+- **B6. Hung-Redis detection**
+  - **Choice:** a PING every 2 s with a 2 s timeout; a timeout is treated as a Redis error. The publisher's command queue is capped at 1,000. Subscribe errors are caught and retried.
+  - **Why:** a paused Redis raises no socket error; without the watchdog the degradation is never logged or counted (P2-D3 alert), and without the cap memory grows.
+  - **Considered (DRAFT):** the client's socket timeout (reset by every write, so it never fires under load).
+  - **Tradeoff (DRAFT):** up to about 4 s before a hang is detected; publishes beyond 1,000 queued are dropped.
+  - **Revisit when (DRAFT):** Redis becomes replicated or managed (then use its failover signal).
+- **B7. 503 "retrying" status details (P2-S3)**
+  - **Choice:** it also covers network errors; backoff 1, 2, 4 … 30 s with ±20% jitter; other statuses (400, 404, 413) keep the alert.
+  - **Why:** a network error during an outage is the same situation for the user as a 503.
+  - **Tradeoff (DRAFT):** a permanent network failure looks like a long outage, not an error.
+  - **Revisit when (DRAFT):** offline editing is designed explicitly.
+- **B8. Draft liveness (intentional change to Phase 1 behavior 1d)**
+  - **Choice:** each open tab refreshes an `aliveAt` field on its own draft every 5 s, and `pagehide` marks it dead. Another tab never offers or deletes a draft refreshed in the last 15 s.
+  - **Why:** R4 writes the draft on every input, so a new tab offered a live tab's typing and its Discard deleted it (review finding 2).
+  - **Considered (DRAFT):** keep 1d as is (data loss in the scenario above); a cross-tab lock via `BroadcastChannel` (more code, same effect).
+  - **Tradeoff (DRAFT):** a draft of a tab that crashed is offered only after 15 s; a localStorage write every 5 s per open tab.
+  - **Revisit when (DRAFT):** drafts move to the server, or the editor becomes a single-page app.
+- **B9. Socket "unauthorized" checks `/api/auth/me` first**
+  - **Choice:** the page goes to login only if `/api/auth/me` answers 401.
+  - **Why:** an Origin mismatch (for example a proxy rewriting Host) also says "unauthorized" and caused a login loop (review finding 7).
+  - **Tradeoff (DRAFT):** one extra request on a real logout.
+  - **Revisit when (DRAFT):** the handshake gets distinct error codes for Origin and session.
+- **B10. nginx connection limits**
+  - **Choice:** a main config with `worker_connections 8192` and `worker_rlimit_nofile 16384`.
+  - **Why:** P2-D3 NFR4 sketch: about 15,000 sockets at 10x, two descriptors per proxied socket.
+  - **Tradeoff (DRAFT):** nginx's main config is now ours to maintain.
+  - **Revisit when (DRAFT):** more replicas or more nginx workers are added.
+- **B11. `realtime_pubsub_errors_total` moves to 2c**
+  - **Choice:** in 2b, pub/sub errors are counted in memory and logged as "cross-replica real-time degraded" at most every 10 s; the test checks the log line. The metric and alert come with Prometheus in 2c.
+  - **Why:** the Prometheus endpoint does not exist until 2c.
+  - **Tradeoff (DRAFT):** until 2c, the degradation is visible only in logs.
+  - **Revisit when (DRAFT):** 2c (planned).
+- **B12. Degraded-Redis test on the shared test stack**
+  - **Choice:** it runs on the isolated test stack used by the other stack tests; Redis is restored in a `finally` and again in a file-level `after` hook. Stack test files run one at a time (`--test-concurrency=1`), after the api and load tests, so no other test sees the broken Redis. Its memory check is coarse (`docker stats`, under 30 MiB of growth).
+  - **Why:** a separate stack per test adds about a minute of startup for no extra isolation.
+  - **Tradeoff (DRAFT):** the memory check catches only gross leaks.
+  - **Revisit when (DRAFT):** stack tests run in parallel.
+- **B13. Synchronous SHA-256 in the page**
+  - **Choice:** a small built-in SHA-256, checked against `node:crypto` by a test, instead of the async `crypto.subtle`.
+  - **Why:** R1 and R6 compare hashes at the moment an event arrives; an async hash lets the text change in between.
+  - **Tradeoff (DRAFT):** about 60 lines of crypto code to maintain; slower than native for very large documents.
+  - **Revisit when (DRAFT):** documents grow large enough for hashing to show in input latency.
+
 ---
 
 ## Phase 2 summary table
@@ -1052,6 +1139,7 @@ Approved by the Software Architect at the end of sub-phase 2a.
 | P2-S5 | 2a details | Rate limit per address; JSON-only writes; ASCII emails; 7-day sessions; exact paths; JSON errors | P2-D2b, security review | Shared-address users share a budget; no non-ASCII emails; expired sessions linger until the user's next login |
 | P2-D3 | Real-time | Socket.IO websocket-only, Redis pub/sub (soft) | NFR2, NFR4, AC3, AC6 | Library lock-in; cross-replica updates lost while Redis is down |
 | P2-D3b | Conflict and cadence | Live apply on matching base; first save wins; R1-R6; deltas every 100 ms; 1 s persistence | NFR2 (≈ 110-200 ms), P1 write sizing, P1-FR3 | No merge; spurious 409s on near-simultaneous edits |
-| P2-D3c | Channel auth | Cookie + Origin + ownership on join; disconnect on logout | AC3, AC4, AC6 | Same-origin browser clients only |
+| P2-D3c | Channel auth | Cookie + Origin + ownership on join; disconnect on logout; 60 s session sweep | AC3, AC4, AC6 | Same-origin browser clients only; dead sessions may receive edits up to 60 s |
+| P2-S7 | 2b details | Late replay after hung Redis accepted; sweep; dirty tab diverges; 1/s resync; draft liveness; PING watchdog | P2-D3, P2-D3c, review | Late edits after Redis recovers (harmless by R1); no live view while both tabs type |
 | P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min), offline tests | No stack traces; monitoring dies with the host |
 | P2-D5 | SLA | 99.85% (soft) / 99.75% (strict) vs 99.5% | NFR5, AC9 | Misses B2B and B2G; model, not measurement |

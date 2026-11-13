@@ -16,6 +16,8 @@ const env = {
   COMPOSE_PROJECT_NAME: process.env.COMPOSE_PROJECT_NAME || 'collabdocs-test',
   HTTP_PORT: process.env.HTTP_PORT || '3180',
   POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw',
+  // The test stack sweeps every 2 s instead of 60 s so the B2 sweep test does not wait a minute.
+  SESSION_SWEEP_MS: process.env.SESSION_SWEEP_MS || '2000',
   BACKUP_DIR: backupDir,
   BACKUP_UID: process.env.BACKUP_UID || String(process.getuid()),
   BACKUP_GID: process.env.BACKUP_GID || String(process.getgid())

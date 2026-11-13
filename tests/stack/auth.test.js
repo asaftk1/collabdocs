@@ -3,10 +3,16 @@
 //   no cookie or a malformed cookie still gets 401 without touching the database.
 // - AC1: passwords are stored as salted scrypt hashes, sessions as token hashes (inspected in Postgres).
 // - P2-D2b: the nginx rate limit on login/register answers 429, including on the replica paths.
+// - Phase 2b (P2-D3c): with the database down, the real-time handshake says "unavailable" for a valid
+//   session and "unauthorized" without one; open sockets keep relaying edits, a join says "unavailable".
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { compose, up, sleep, waitFor, status, baseUrl } = require('../helpers/compose');
 const { rawCall, register, testPassword } = require('../helpers/http');
+const { connect, connected, join, record, closeAll, until } = require('../helpers/realtime');
+
+test.after(closeAll);
+const origin = { origin: baseUrl };
 
 const STORAGE = { error: 'Storage unavailable' };
 const AUTH = { error: 'Authentication required' };
@@ -21,8 +27,25 @@ test('database down: a valid session gets 503 on every document endpoint; no or 
   await up();
   const user = await register(baseUrl);
   const doc = (await rawCall(baseUrl, 'POST', '/api/docs', { body: { title: 'db down' }, cookie: user.cookie })).body;
+  const other = (await rawCall(baseUrl, 'POST', '/api/docs', { body: { title: 'db down 2' }, cookie: user.cookie })).body;
+  const sender = await connected(baseUrl + '/_replica/app1', user.cookie, origin);
+  const receiver = await connected(baseUrl + '/_replica/app2', user.cookie, origin);
+  assert.deepEqual(await join(sender, doc.id), { ok: true });
+  assert.deepEqual(await join(receiver, doc.id), { ok: true });
+  const received = record(receiver, ['edit']);
   try {
     await compose(['stop', 'db']);
+    // Real-time channel: the same status order as REST.
+    const handshake = await connect(baseUrl, user.cookie, origin);
+    assert.deepEqual(handshake.error && handshake.error.data, { code: 'unavailable' }, 'valid session, database down');
+    for (const cookie of [null, 'sid=garbage']) {
+      const anonymous = await connect(baseUrl, cookie, origin);
+      assert.deepEqual(anonymous.error && anonymous.error.data, { code: 'unauthorized' }, String(cookie));
+    }
+    assert.deepEqual(await join(sender, other.id), { error: 'unavailable' }, 'a join needs the database');
+    sender.emit('edit', { docId: doc.id, base: 'a'.repeat(64), from: 0, to: 0, text: 'relayed without the database' });
+    assert.ok(await until(() => received.length === 1), 'open sockets keep relaying edits (no database needed)');
+
     const requests = [
       ['GET', '/api/docs'],
       ['POST', '/api/docs', { title: 'x' }],
