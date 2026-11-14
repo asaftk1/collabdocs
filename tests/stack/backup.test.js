@@ -1,6 +1,7 @@
 // Backups (D3, item 4C). Not an acceptance criterion; verifies the backup decision.
 // The retention and failure tests call scripts/backup.sh --once directly (in a throwaway container
-// on the stack network); one test checks that the real `backup` service produces a restorable dump.
+// on the stack network); one test checks that the real `backup` service produces a restorable dump
+// without session rows (P2-S6).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -137,6 +138,11 @@ test('the real backup service writes a startup dump that restores into a scratch
       '1',
       'the documents keep their owner after a restore'
     );
+    // Phase 2 (P2-S6): the sessions table is in the dump without its rows, so a restore logs everyone out.
+    assert.ok(Number(await sql('collabdocs', 'SELECT count(*) FROM sessions WHERE expires_at > now()')) >= 1, 'the source has live sessions');
+    assert.equal(await sql('scratch', "SELECT to_regclass('public.sessions') IS NOT NULL"), 't', 'the sessions table exists after a restore');
+    assert.equal(await sql('scratch', 'SELECT count(*) FROM sessions'), '0', 'no session row is in the dump');
+    assert.ok(Number(await sql('scratch', 'SELECT count(*) FROM users')) >= 1, 'users are in the dump');
   } finally {
     await sql('postgres', 'DROP DATABASE IF EXISTS scratch').catch(() => {});
   }

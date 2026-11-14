@@ -12,59 +12,81 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + Phase 1.** Approved by the Software Architect, pending the architect's own render check. The nginx port label was corrected in Phase 2 planning (P2-S4); nothing else changed. The Phase 2 target diagram is in `phase2-plan.md` section 5 and is not yet approved. Phase 2 additions will be drafted on top of this diagram, with new components marked in a third colour.
+**Current state: as-built Phase 0 + Phase 1 + Phase 2 (2026-11-13), approved by the Software Architect on 2026-11-14 (P2-S9 V0).** It replaces the approved Phase 0 + Phase 1 diagram and was checked against the code (`docker-compose.yml`, `nginx/`, `server.js`, `public/`, `monitoring/`, `scripts/backup.sh`), not copied from the Phase 2 target in the Phase 2 section.
 
 ```mermaid
 flowchart TB
   user([User])
+  operator([Operator])
 
   subgraph PRES["Presentation layer: browser"]
-    idx["index.html<br/>document list + create<br/>vanilla JS"]
-    doc["doc.html<br/>textarea editor<br/>1 s debounced autosave<br/>409 banner, localStorage draft"]
+    login["login.html<br/>register + login<br/>vanilla JS"]
+    idx["index.html<br/>own documents list + create<br/>log out; to login on 401"]
+    doc["doc.html<br/>textarea editor, 1 s autosave<br/>409 banner, draft on every input<br/>Socket.IO client, rules R1-R6<br/>503: quiet retrying status"]
   end
 
   subgraph EDGE["Edge layer: Docker Compose, one host"]
-    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover, retry error/timeout<br/>/_replica/app1|app2 paths"]
+    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover, retry error/timeout<br/>/socket.io/ WebSocket upgrade<br/>login/register rate limit<br/>/metrics/prometheus: 404"]
   end
 
   subgraph APP["Application layer: 2 stateless replicas, Node 22"]
-    app1["app1<br/>Express 4<br/>static files + REST API<br/>/healthz, /metrics<br/>JSON logs, in-process metrics"]
+    app1["app1<br/>Express 4: REST API + static files<br/>custom auth: scrypt, session cookie<br/>owner filter on every document route<br/>Socket.IO: room per document, 60 s session sweep<br/>/healthz, /metrics, /metrics/prometheus"]
     app2["app2<br/>same image as app1"]
   end
 
   subgraph DATA["Data layer"]
-    pg[("PostgreSQL 16<br/>documents table, version column<br/>named volume pgdata")]
+    pg[("PostgreSQL 16<br/>documents + owner_id, version<br/>users, sessions<br/>named volume pgdata")]
+    redis[("Redis 7<br/>pub/sub only, no persistence<br/>soft dependency")]
   end
 
-  subgraph OPS["Operations: one-shot and background services"]
+  subgraph OPS["Operations"]
     schema["schema (one-shot)<br/>numbered SQL migrations<br/>advisory lock"]
-    backup["backup<br/>hourly pg_dump<br/>24 hourly + 7 daily<br/>healthcheck: backup.sh --check"]
+    backup["backup<br/>hourly pg_dump, no session rows<br/>24 hourly + 7 daily"]
     dumps[/"BACKUP_DIR<br/>host bind mount"/]
+    prom["Prometheus<br/>scrape every 15 s<br/>HighErrorRate, ReplicaDown,<br/>RealtimeFanoutDegraded"]
+    am["Alertmanager<br/>no notification channel"]
+    graf["Grafana<br/>read-only, provisioned dashboard"]
   end
 
+  user --> login
   user --> idx
   user --> doc
-  idx -- "HTTP: GET/POST /api/docs" --> nginx
-  doc -- "HTTP: GET/PUT /api/docs/:id<br/>PUT requires version, 409 on conflict" --> nginx
-  nginx -- "HTTP, load-balanced" --> app1
-  nginx -- "HTTP, load-balanced" --> app2
+  login -- "HTTP: /api/auth/*, sets session cookie" --> nginx
+  idx -- "HTTP + cookie: GET/POST /api/docs" --> nginx
+  doc -- "HTTP + cookie: GET/PUT /api/docs/:id<br/>PUT requires version, 409 on conflict" --> nginx
+  doc -- "WebSocket + cookie: join, edit deltas, saved" --> nginx
+  nginx -- "HTTP and WebSocket, load-balanced" --> app1
+  nginx -- "HTTP and WebSocket, load-balanced" --> app2
   app1 -- "SQL via pg pool" --> pg
   app2 -- "SQL via pg pool" --> pg
+  app1 -- "pub/sub per document room" --> redis
+  app2 -- "pub/sub per document room" --> redis
   schema -- "SQL DDL at start" --> pg
   backup -- "pg_dump" --> pg
   backup -- "writes dump files" --> dumps
+  prom -- "HTTP scrape /metrics/prometheus<br/>internal network" --> app1
+  prom -- "HTTP scrape /metrics/prometheus<br/>internal network" --> app2
+  prom -- "firing alerts" --> am
+  graf -- "PromQL" --> prom
+  operator -- "browser, 127.0.0.1 only" --> graf
+  operator -- "browser, 127.0.0.1 only" --> am
 
   classDef p0 fill:#e8f0fe,stroke:#4a6fa5,color:#000
   classDef p1 fill:#e6f4ea,stroke:#3b7d4f,color:#000
-  class idx,doc p0
-  class nginx,app1,app2,pg,schema,backup,dumps p1
+  classDef p2 fill:#fde8d7,stroke:#c0612b,color:#000
+  classDef p1chg fill:#e6f4ea,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  classDef p0chg fill:#e8f0fe,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  class login,redis,prom,am,graf,operator p2
+  class nginx,app1,app2,pg,backup p1chg
+  class idx,doc p0chg
+  class schema,dumps p1
 ```
 
 **Legend:**
-- Blue: built in Phase 0, with a Phase 1 change (`doc.html` gained the version handling, the 409 banner and the draft backup). The Express code in `server.js` is also Phase 0 in origin and runs inside `app1` and `app2`.
-- Green: new in Phase 1.
-- Phase 0's JSON files in `data/` are not shown. They are unused and were not migrated (Phase 1, item 6).
-- Not visible in the diagram: handlers call the `pg` driver directly (no abstraction layer until Phase 3), and the Express app has no auth, no sessions and no WebSocket.
+- Blue: built in Phase 0. Green: built in Phase 1. **Orange: new in Phase 2.** **Orange dashed border: an existing component changed in Phase 2.**
+- Changed in Phase 2: `index.html` (log out, 401 redirect), `doc.html` (socket client, R1-R6, draft on every input, retrying status), nginx (WebSocket location, auth rate limit, 404 for the Prometheus path), app1/app2 (auth, ownership, Socket.IO, sweep, Prometheus metrics), Postgres (`users`, `sessions`, `documents.owner_id`), backup (session rows excluded).
+- Differences from the approved Phase 2 target: Alertmanager has no notification channel (P2-S8 M2); the operator reaches the UIs on 127.0.0.1 only (M5); Grafana is read-only (M4); the backup service changed (P2-S6). `DELETE /api/docs/:id` exists in the API only; no page calls it.
+- Not shown: the `/_replica/app1|app2` test paths in nginx; migration `002` in the `schema` service (content change only); the Phase 0 JSON files in `data/` (unused). Handlers still call `pg`, Socket.IO, Redis and prom-client directly (no abstraction until Phase 3).
 
 ---
 
@@ -506,12 +528,12 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 
 # Phase 2: Off-the-shelf capabilities (identity, real-time, monitoring)
 
-**Status: plan approved; sub-phases 2a, 2b and 2c done (committed; decisions P2-S5, P2-S7, P2-S8); sub-phase 2d (verification and documentation) in progress.**
+**Status: Phase 2 complete. Plan approved; sub-phases 2a, 2b, 2c and 2d done (decisions P2-S5, P2-S7, P2-S8, P2-S9); the as-built diagram is approved; handoff in `phase2-handoff.md`, summary (input for Phase 3) in `phase2-summary.md`.**
 - The **Choice** of every decision below was explicitly approved by the Software Architect on 2026-11-12, from the option analysis in `phase2-plan.md`. This includes the `diverged` reset rule and the full SHA-256 hash (checklist items 14 and 15).
 - The Phase 2 plan was approved on the same day: the target diagram (below), sub-phases 2a-2d, and the test plan in `phase2-plan.md` section 6.
 - **Why** is written from the plan's analysis.
 - **Considered, Tradeoff and Revisit when are DRAFT** until the architect confirms they can explain them.
-- The cumulative diagram at the top of this file stays as-built (Phase 0 + Phase 1). It is replaced by the as-built Phase 2 state at the end of the phase.
+- The cumulative diagram at the top of this file was replaced by the as-built Phase 2 state in 2d and approved on 2026-11-14 (P2-S9 V0). The approved Phase 0 + Phase 1 diagram it replaces is in git history (commit `13c19c0` and earlier).
 
 ## Context
 
@@ -660,6 +682,8 @@ Sub-phase 2a was completed and approved on 2026-11-12 (P2-S5, P2-S6).
 Sub-phase 2b was completed on 2026-11-13; its implementation decisions B1-B13 were approved the same day (P2-S7). The architect's manual two-tab browser check passed and it was committed.
 
 Sub-phase 2c was completed on 2026-11-13; its implementation decisions M1-M14 were approved the same day (P2-S8). The full suite passes. The architect checked the Grafana dashboard and a firing alert by hand.
+
+Sub-phase 2d was completed on 2026-11-14; its decisions V0-V5 (as-built diagram, NFR1 test, deploy measurement, SLA test, sessions excluded from backups, clean-checkout runs the SLA test) were approved the same day (P2-S9).
 
 Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or more automated tests per acceptance criterion).
 
@@ -1048,7 +1072,7 @@ Approved by the Software Architect at the end of sub-phase 2a. They refine P2-D2
 
 ### P2-S6. Items moved or deferred at the end of 2a (A9)
 Approved by the Software Architect at the end of sub-phase 2a.
-- **Sessions table excluded from backups, built in 2d.** `pg_dump` will skip the data of `sessions` (`--exclude-table-data`). A restore then logs everyone out, and the dumps never hold valid session tokens (they store hashes only, but a stolen dump should not keep sessions alive). Tradeoff (DRAFT): every restore forces a new login.
+- **Sessions table excluded from backups, built in 2d** (`scripts/backup.sh`, checked by `stack/backup.test.js`). `pg_dump` will skip the data of `sessions` (`--exclude-table-data`). A restore then logs everyone out, and the dumps never hold valid session tokens (they store hashes only, but a stolen dump should not keep sessions alive). Tradeoff (DRAFT): every restore forces a new login.
 - **R4 (draft written on every input) and the P2-S3 "retrying" UX move to 2b,** together with the other `doc.html` changes.
 - **`COOKIE_SECURE` stays unset** in `docker-compose.yml`, because the stack serves plain HTTP (TLS is a known gap, P2-D2b) and a `Secure` cookie would never be sent back. Revisit when TLS is added: set it together with TLS.
 
@@ -1216,6 +1240,46 @@ Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They
   - **Tradeoff (DRAFT):** none measurable.
   - **Revisit when (DRAFT):** Prometheus scrapes through nginx, or a second metrics path is added.
 
+### P2-S9. Sub-phase 2d verification choices (V0-V5)
+Approved by the Software Architect at the end of sub-phase 2d (2026-11-14). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **V0. As-built Phase 2 diagram**
+  - **Choice:** the cumulative diagram at the top of this file shows the as-built Phase 0 + 1 + 2 system and replaces the approved Phase 0 + 1 diagram, which is kept in git history only (commit `13c19c0` and earlier).
+  - **Why:** HowToWork requires one cumulative diagram that matches what was built. It was checked against the code, not copied from the target. Differences from the target: no notification channel (M2), monitoring UIs on 127.0.0.1 only (M5), read-only Grafana (M4), backup changed (P2-S6), `DELETE /api/docs/:id` in the API only.
+  - **Considered (DRAFT):** keep both diagrams in the file (history visible without git, but two diagrams to keep in sync and a longer file).
+  - **Tradeoff (DRAFT):** the Phase 0 + 1 picture is seen only through git history.
+  - **Revisit when (DRAFT):** the next phase changes a component or a connection (the diagram is updated again at its end).
+- **V1. NFR1 test: logins alone, through nginx**
+  - **Choice:** a test in `tests/load/load.test.js` registers 20 users, then sends 6 logins/s on an open-loop schedule for 60 s (360 logins) through nginx to both replicas, with the rate limit active and no other load, and asserts every status is 200 and p95 < 200 ms. Measured: p50 47 ms, **p95 58 ms** (53 ms in the full run), in line with the P2-D2 estimate of about 50-85 ms.
+  - **Why:** the number isolates the password-hash cost that NFR1 depends on (P2-D2). A mutation (scrypt `p` raised 8×) gave p95 278 ms and the test failed.
+  - **Considered (DRAFT):** logins during the 100 writes/s run (more realistic, but a failure would not show whether writes or logins caused it).
+  - **Tradeoff (DRAFT):** login latency under concurrent write load is not measured; same-machine generator, one run.
+  - **Revisit when (DRAFT):** the hash parameters change, logins move to a vendor, or production login p95 (the `auth_login_duration_seconds` histogram) approaches 200 ms.
+- **V2. Fresh-machine deploy time: one-off measurement**
+  - **Choice:** the real `stack/deploy.test.js` (clone mode) was run once by hand against an isolated Docker daemon with an empty image store (docker-in-docker). **Result: 44 s** from clone to healthy, including the build and the pull of all 7 images (about 1.4 GB), against the 10-minute budget (P1-NFR5). **This figure is a one-off on this machine's internet connection**, not a precise or general figure. It is not part of `npm test`.
+  - **Why:** an empty image store is the honest "new machine" case; a separate daemon left the developer's images untouched.
+  - **Considered (DRAFT):** automate it in `npm test` (repeatable, but needs a privileged docker-in-docker container in the suite).
+  - **Tradeoff (DRAFT):** no regression guard: an image-size or network change is noticed only by measuring again.
+  - **Revisit when (DRAFT):** a large image is added, deploys move to another network or CI, or a deploy gets close to 10 minutes.
+- **V3. SLA test (AC9) in `tests/docs/sla.test.js`**
+  - **Choice:** the test parses the P2-D5 table, recomputes every product, availability (±0.01 percentage points) and downtime per year (±0.1 h), checks every met/missed cell against the target in its column header, and checks the conclusion line against the "Chosen" row and the market chosen in P2-D1. A second test feeds 5 broken copies (product, downtime, cell, conclusion, market changed to B2B) and each must be rejected. It runs first in `npm test` (`npm run test:docs`, no stack).
+  - **Why:** AC9 asks for a computed SLA with a conclusion; reading the table from this file keeps the document and the test in step. The self-test shows the checker is not accepting everything.
+  - **Considered (DRAFT):** a hard-coded expected table in the test (simpler, but would not notice when the document changes).
+  - **Tradeoff (DRAFT):** the test depends on the table layout and the wording "target is met" / "target is missed"; a reformat breaks it.
+  - **Revisit when (DRAFT):** P2-D5 is restructured, or the market (P2-D1) changes.
+- **V4. Sessions excluded from backups (implements P2-S6 A9)**
+  - **Choice:** `scripts/backup.sh` runs `pg_dump --exclude-table-data=sessions`: the table definition is dumped, its rows are not. `stack/backup.test.js` restores a real dump and checks that `sessions` exists with 0 rows (while the source has live sessions) and that `users` is restored. A mutation (flag removed) made the test fail.
+  - **Why:** dumps never carry session tokens (even as hashes); a restore forcing a new login is acceptable for B2C.
+  - **Considered (DRAFT):** dump everything (a restore keeps users signed in, but a stolen dump keeps sessions alive until they expire).
+  - **Tradeoff (DRAFT):** every restore logs every user out.
+  - **Revisit when (DRAFT):** sessions move out of Postgres, or a restore must be invisible to users.
+- **V5. Clean-checkout test also runs the SLA test**
+  - **Choice:** `stack/clean-checkout.test.js` runs `npm ci`, `npm run test:docs` and `npm run test:api` in a fresh clone of the committed state.
+  - **Why:** AC9 must hold from a clean checkout like every other acceptance criterion.
+  - **Considered (DRAFT):** leave the clean-checkout test as API-only.
+  - **Tradeoff (DRAFT):** the test fails whenever the committed state lacks the docs test (as it did until 2d was committed); it still does not run the stack tests in the clone.
+  - **Revisit when (DRAFT):** a new test group is added (add it to the clone run), or CI takes over the clean-checkout role.
+
 ---
 
 ## Phase 2 summary table
@@ -1233,3 +1297,4 @@ Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They
 | P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min, visible not delivered), offline tests | No stack traces; monitoring dies with the host; no notification channel |
 | P2-S8 | 2c details | "About 1%"; route templates; read-only Grafana on 127.0.0.1; ReplicaDown without wait; fan-out warning; probes not counted | P2-D4, C10, AC7 | Exactly 1.000% may not alert; nobody is notified; short restarts can alert |
 | P2-D5 | SLA | 99.85% (soft) / 99.75% (strict) vs 99.5% | NFR5, AC9 | Misses B2B and B2G; model, not measurement |
+| P2-S9 | 2d verification | As-built diagram; NFR1 logins alone (p95 58 ms); deploy 44 s one-off; SLA test parses this file; sessions not backed up | NFR1, AC9, P1-NFR5, P2-S6 | No login-under-write-load figure; deploy time not guarded by a test; a restore logs everyone out |

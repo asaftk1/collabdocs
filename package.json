@@ -8,7 +8,8 @@
     "test:api": "node --test \"tests/api/*.test.js\"",
     "test": "node tests/run.js",
     "test:stack": "node --test --test-concurrency=1 \"tests/stack/*.test.js\"",
-    "test:load": "node --test \"tests/load/*.test.js\""
+    "test:load": "node --test \"tests/load/*.test.js\"",
+    "test:docs": "node --test \"tests/docs/*.test.js\""
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",

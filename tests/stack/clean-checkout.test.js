@@ -1,6 +1,7 @@
 // AC6 (FR1-FR4): the test suite exists and runs from a clean checkout of the committed repository.
 // Clones the committed state, installs dependencies with `npm ci`, starts the clone's own isolated
-// stack (own project name and port, never the defaults) and runs `npm run test:api` there.
+// stack (own project name and port, never the defaults) and runs `npm run test:docs` (AC9) and
+// `npm run test:api` there.
 // FR1-FR4 coverage itself comes from AC1-AC4 (deploy, persistence, concurrency, health tests); this test
 // proves the suite is runnable by someone who only has the repository. It does not repeat `npm test`.
 // It tests the COMMITTED state, so it needs the files committed.
@@ -14,7 +15,7 @@ const { run, projectDir } = require('../helpers/compose');
 const projectName = 'collabdocs-clean';
 const port = '3200';
 
-test('npm ci and npm run test:api pass in a fresh clone of the committed repository', { timeout: 15 * 60 * 1000 }, async () => {
+test('npm ci, npm run test:docs and npm run test:api pass in a fresh clone of the committed repository', { timeout: 15 * 60 * 1000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'collabdocs-clean-'));
   const backups = path.join(tmp, 'backups');
   fs.mkdirSync(backups);
@@ -41,6 +42,9 @@ test('npm ci and npm run test:api pass in a fresh clone of the committed reposit
     assert.ok(fs.existsSync(path.join(dir, 'package.json')), 'the clone contains the project');
     assert.ok(!fs.existsSync(path.join(dir, 'node_modules')), 'the checkout starts without node_modules');
     await run('npm', ['ci'], { cwd: dir, env });
+    const docs = await run('npm', ['run', 'test:docs'], { cwd: dir, env });
+    assert.match(docs.stdout, /^# fail 0$/m, 'test:docs in the clone');
+    assert.match(docs.stdout, /^# pass [1-9]\d*$/m, 'test:docs in the clone');
     await run('docker', ['compose', 'up', '-d', '--build', '--wait'], { cwd: dir, env });
     const result = await run('npm', ['run', 'test:api'], {
       cwd: dir,

@@ -15,6 +15,10 @@
 // compared with the client's own numbers. This bypasses nginx's balancing: load balancing across
 // replicas is NOT tested by this run (nginx is still in the path).
 //
+// Phase 2, NFR1: login latency. A separate run sends logins at the MVP burst rate (6/s, P2-D2: 0.6/s x 10)
+// through nginx (balanced over both replicas, auth rate limit active), open loop, for 60 s, and asserts
+// login p95 < 200 ms. Logins only: no write load runs at the same time.
+//
 // The stack is isolated: project collabdocs-load, port 3195, temp BACKUP_DIR. Any other stack is untouched.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -36,6 +40,9 @@ const METRICS_WINDOW = 1000; // the sliding window of /metrics (server.js latenc
 const P95_LIMIT_MS = 200; // AC5 threshold for write p95 and read p95
 const RATIO_LIMIT = 2; // AC5: last-10 s write p95 must stay under RATIO_LIMIT x first-10 s write p95
 const LAG_LIMIT_MS = 5; // above this the client's own timing is not trustworthy (agreed with the architect)
+const LOGINS_PER_SECOND = 6; // NFR1: MVP burst (P2-D2)
+const LOGIN_USERS = 20;
+const LOGIN_P95_LIMIT_MS = 200; // NFR1
 
 const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collabdocs-load-backups-'));
 const env = {
@@ -334,6 +341,56 @@ test.after(async () => {
   agent.destroy();
   await compose(['down', '-v', '--remove-orphans']).catch((err) => console.error(err.message));
   fs.rmSync(backupDir, { recursive: true, force: true });
+});
+
+test('NFR1: login p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { timeout: 5 * 60 * 1000 }, async () => {
+  const password = 'login load password';
+  const emails = [];
+  for (let i = 0; i < LOGIN_USERS; i++) {
+    const email = `login-${i}-${process.pid}-${Date.now()}@test.example`;
+    const res = await request('POST', '/api/auth/register', { email, password });
+    assert.equal(res.status, 201, 'registering login user ' + i);
+    emails.push(email);
+  }
+  await sleep(6000); // let the nginx auth limit (burst 50, 10/s) refill after the registrations
+
+  const total = LOGINS_PER_SECOND * (MEASURE_MS / 1000);
+  const records = [];
+  const lags = [];
+  const t0 = performance.now();
+  const pending = [];
+  for (let k = 0; k < total; k++) {
+    const at = (k * 1000) / LOGINS_PER_SECOND;
+    pending.push(
+      new Promise((resolve) => {
+        setTimeout(async () => {
+          lags.push(performance.now() - (t0 + at));
+          const res = await request('POST', '/api/auth/login', { email: emails[k % emails.length], password });
+          records.push(res);
+          resolve();
+        }, Math.max(0, t0 + at - performance.now()));
+      })
+    );
+  }
+  await Promise.all(pending);
+
+  const statusCounts = {};
+  for (const r of records) {
+    const key = r.status === 0 ? 'error:' + r.error : String(r.status);
+    statusCounts[key] = (statusCounts[key] || 0) + 1;
+  }
+  const ok = records.filter((r) => r.status === 200).map((r) => r.ms);
+  const report = {
+    loginsPerSecond: LOGINS_PER_SECOND,
+    logins: records.length,
+    users: LOGIN_USERS,
+    statusCounts,
+    loginLatencyMs: { p50: r1(percentile(ok, 50)), p95: r1(percentile(ok, 95)), p99: r1(percentile(ok, 99)), max: r1(Math.max(...ok)) },
+    clientTimerLagMs: { p95: r1(percentile(lags, 95)), max: r1(Math.max(...lags)) }
+  };
+  console.log('\n===== NFR1 login report =====\nLoad generator on the SAME machine as the stack: conservative, NOT a production figure.\n' + JSON.stringify(report, null, 2) + '\n');
+  assert.deepEqual(Object.keys(statusCounts), ['200'], 'every login succeeded (no 429, no 5xx)');
+  assert.ok(report.loginLatencyMs.p95 < LOGIN_P95_LIMIT_MS, `login p95 ${report.loginLatencyMs.p95} ms must be < ${LOGIN_P95_LIMIT_MS} ms`);
 });
 
 test('AC5: 100 writes/s (the exercise), thresholds asserted', { timeout: 5 * 60 * 1000 }, async () => {

@@ -4,6 +4,8 @@
 #   --once         one dump and prune, then exit (non-zero if the dump failed)
 #   --check        exit 0 if the newest hourly dump is younger than 2 x the interval (used by the healthcheck)
 # Connection settings come from the standard PG* variables (PGHOST, PGUSER, PGPASSWORD, PGDATABASE).
+# Phase 2 (P2-S6): the data of the sessions table is not dumped (its definition is). A restore logs
+# everyone out, and a stolen dump holds no session that is still alive.
 set -u
 
 ROOT=${BACKUP_ROOT:-/backups}
@@ -33,7 +35,7 @@ dump_once() {
   tmp="$ROOT/hourly/.tmp-$ts.dump"
   final="$ROOT/hourly/collabdocs-$ts.dump"
 
-  if ! pg_dump -Fc --no-owner -f "$tmp"; then
+  if ! pg_dump -Fc --no-owner --exclude-table-data=sessions -f "$tmp"; then
     rm -f "$tmp"
     log error "pg_dump failed"
     return 1

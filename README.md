@@ -122,6 +122,8 @@ backups/daily/collabdocs-<UTC date>.dump         the first dump of each UTC day;
 
 A dump is written under a `.tmp-` name and renamed when complete, so a partial dump never looks valid.
 
+**Sessions are not backed up.** The dumps contain the `sessions` table without its rows (`--exclude-table-data=sessions`). After a restore every user has to sign in again, and a copied dump keeps no session alive.
+
 **Directory ownership.** The backup container runs as `BACKUP_UID:BACKUP_GID` so the dumps belong to you. Set both in `.env` from `id -u` and `id -g`; 1000 is only a default, and the deploy block above appends your values. Create `BACKUP_DIR` yourself before the first start (`mkdir -p backups`) and make sure that user can write to it. If the directory does not exist, Docker creates it owned by root, and the same happens if you create it as root: the backup container cannot write to it. It then keeps running, logs `cannot create backup directories` (plus `Permission denied` lines from `mkdir`) and retries every interval, and after about 60 seconds it shows `unhealthy`, so `docker compose up --wait` exits with an error. To fix it, `chown` the directory (this needs root rights, for example `sudo`) to `BACKUP_UID:BACKUP_GID` and run `docker compose restart backup`.
 
 **Is it working?** `docker compose ps -a` shows the `backup` service `healthy` while the newest hourly dump is younger than twice the interval, and `unhealthy` otherwise (Docker only reports this, it restarts nothing). `docker compose logs backup` shows one JSON line per dump or failure. A failed dump is logged and retried at the next interval.
@@ -144,7 +146,7 @@ Data written after the chosen dump is lost (at most one interval, if the newest 
 
 ## Tests
 
-`npm test` starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, then the stack tests (backup, persistence, failover, health, real-time, monitoring, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
+`npm test` first checks the SLA computation in `architecture-decisions.md` (`tests/docs`, no stack needed; also `npm run test:docs`). It then starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, the load test on its own stack (login latency at 6 logins/s, then 100 and 400 writes/s), then the stack tests (backup, persistence, failover, health, real-time, monitoring, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
 
 ## Known gaps
 
