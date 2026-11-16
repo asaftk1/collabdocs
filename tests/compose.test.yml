@@ -1,0 +1,31 @@
+# Test stacks only, used through COMPOSE_FILE together with docker-compose.yml (see tests/helpers/compose.js,
+# workosFakeEnv). Never part of a real deployment.
+# - The fake WorkOS (P2-E3).
+# - A DNS search domain for Prometheus: the tests run `wget` inside the Prometheus image, and that wget cannot
+#   resolve any name when the host's resolver hands containers "search ." (systemd-resolved on this machine,
+#   found in 2e-2). An explicit search domain replaces it; Prometheus itself is not affected either way.
+services:
+  prometheus:
+    dns_search:
+      - test.invalid
+
+  fake-workos:
+    image: node:22-alpine
+    command: ["node", "/fake/fake-workos.js"]
+    restart: unless-stopped
+    environment:
+      PORT: "4000"
+      FAKE_API_KEY: sk_test_fake
+      FAKE_CLIENT_ID: client_fake
+    volumes:
+      # Relative to the project directory (the directory of the first Compose file).
+      - ./tests/helpers/fake-workos.js:/fake/fake-workos.js:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/healthz').then((r) => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 3s
+      timeout: 3s
+      retries: 10

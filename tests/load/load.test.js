@@ -18,6 +18,10 @@
 // Phase 2, NFR1: login latency. A separate run sends logins at the MVP burst rate (6/s, P2-D2: 0.6/s x 10)
 // through nginx (balanced over both replicas, auth rate limit active), open loop, for 60 s, and asserts
 // login p95 < 200 ms. Logins only: no write load runs at the same time.
+// Phase 2e (P2-E2, NFR1 redefined): a login is the WorkOS callback (C13), against the fake WorkOS (P2-E3).
+// The login redirects that create the states are made before the measured run and are not measured.
+// The measured time includes the app's call to the fake WorkOS (about 1 ms on the Compose network), so it
+// slightly OVERSTATES our own callback time: conservative.
 //
 // The stack is isolated: project collabdocs-load, port 3195, temp BACKUP_DIR. Any other stack is untouched.
 const test = require('node:test');
@@ -27,7 +31,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
-const { run, projectDir } = require('../helpers/compose');
+const { run, projectDir, workosFakeEnv } = require('../helpers/compose');
+const { fakeCode } = require('../helpers/http');
 
 const PROJECT = 'collabdocs-load';
 const PORT = '3195';
@@ -47,6 +52,7 @@ const LOGIN_P95_LIMIT_MS = 200; // NFR1
 const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collabdocs-load-backups-'));
 const env = {
   ...process.env,
+  ...workosFakeEnv(PORT),
   COMPOSE_PROJECT_NAME: PROJECT,
   HTTP_PORT: PORT,
   PROMETHEUS_PORT: '',
@@ -96,7 +102,13 @@ function request(method, urlPath, body, cookie) {
           } catch (err) {
             // non-JSON body
           }
-          finish({ status: res.statusCode, json, setCookie: String(res.headers['set-cookie'] || '') });
+          finish({
+            status: res.statusCode,
+            json,
+            setCookie: String(res.headers['set-cookie'] || ''),
+            setCookies: res.headers['set-cookie'] || [],
+            location: res.headers.location || ''
+          });
         });
         res.on('error', (err) => finish({ status: 0, error: err.code || err.message }));
       }
@@ -110,6 +122,37 @@ function request(method, urlPath, body, cookie) {
     }
     req.end();
   });
+}
+
+// The nginx auth rate limit answers 429 to fast bursts during setup; that is waited out here.
+async function retry429(call) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const res = await call();
+    if (res.status !== 429) return res;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('still rate limited');
+}
+
+// C12: one login redirect; returns the state and its cookie.
+async function startLogin(prefix = '') {
+  const res = await retry429(() => request('GET', prefix + '/api/auth/login'));
+  assert.equal(res.status, 302, 'login redirect');
+  const state = new URL(res.location).searchParams.get('state');
+  const stateCookie = res.setCookies.map((c) => c.split(';')[0]).find((c) => c.startsWith('wos_state='));
+  return { state, stateCookie };
+}
+
+const callbackPath = (prefix, email, state) =>
+  `${prefix}/api/auth/callback?code=${encodeURIComponent(fakeCode({ email }))}&state=${state}`;
+
+// A full WorkOS login through the fake (setup only, not measured); returns the session cookie.
+async function workosLogin(prefix, email) {
+  const { state, stateCookie } = await startLogin(prefix);
+  const res = await retry429(() => request('GET', callbackPath(prefix, email, state), undefined, stateCookie));
+  const sid = /sid=[0-9a-f]{64}/.exec(res.setCookie || '');
+  assert.ok(res.status === 302 && sid, 'login of ' + email + ': ' + res.status + ' ' + res.location);
+  return sid[0];
 }
 
 function percentile(values, p) {
@@ -155,17 +198,8 @@ async function runLoad(vus) {
     const replica = replicas[i % 2];
     // Phase 2: each VU is its own user, registered during setup (not measured). The nginx auth rate
     // limit answers 429 to a fast registration burst; that is waited out here.
-    let registered;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      registered = await request('POST', `/_replica/${replica}/api/auth/register`, {
-        email: `load-${vus}-${i}-${process.pid}-${Date.now()}@test.example`,
-        password: 'load test password'
-      });
-      if (registered.status !== 429) break;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    assert.equal(registered.status, 201, 'registering the user of VU ' + i);
-    const cookie = /sid=[0-9a-f]{64}/.exec(registered.setCookie || '')[0];
+    // Phase 2e: the first WorkOS login (through the fake) creates the user.
+    const cookie = await workosLogin(`/_replica/${replica}`, `load-${vus}-${i}-${process.pid}-${Date.now()}@test.example`);
     const created = await request('POST', `/_replica/${replica}/api/docs`, { title: `load-${vus}-${i}` }, cookie);
     assert.equal(created.status, 201, 'creating the document of VU ' + i);
     users.push({ i, replica, cookie, id: created.json.id, version: created.json.version, writes: 0, inFlight: false });
@@ -343,18 +377,22 @@ test.after(async () => {
   fs.rmSync(backupDir, { recursive: true, force: true });
 });
 
-test('NFR1: login p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { timeout: 5 * 60 * 1000 }, async () => {
-  const password = 'login load password';
+test('NFR1 (P2-E2): login callback p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { timeout: 6 * 60 * 1000 }, async () => {
   const emails = [];
   for (let i = 0; i < LOGIN_USERS; i++) {
     const email = `login-${i}-${process.pid}-${Date.now()}@test.example`;
-    const res = await request('POST', '/api/auth/register', { email, password });
-    assert.equal(res.status, 201, 'registering login user ' + i);
+    await workosLogin('', email); // the first login creates the account
     emails.push(email);
   }
-  await sleep(6000); // let the nginx auth limit (burst 50, 10/s) refill after the registrations
-
   const total = LOGINS_PER_SECOND * (MEASURE_MS / 1000);
+  // One state per measured login, made before the run at about 9/s (under the nginx limit of 10/s).
+  const states = [];
+  for (let k = 0; k < total; k++) {
+    states.push(await startLogin(''));
+    await sleep(110);
+  }
+  await sleep(6000); // let the nginx auth limit (burst 50, 10/s) refill
+
   const records = [];
   const lags = [];
   const t0 = performance.now();
@@ -365,7 +403,8 @@ test('NFR1: login p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { time
       new Promise((resolve) => {
         setTimeout(async () => {
           lags.push(performance.now() - (t0 + at));
-          const res = await request('POST', '/api/auth/login', { email: emails[k % emails.length], password });
+          const { state, stateCookie } = states[k];
+          const res = await request('GET', callbackPath('', emails[k % emails.length], state), undefined, stateCookie);
           records.push(res);
           resolve();
         }, Math.max(0, t0 + at - performance.now()));
@@ -376,10 +415,11 @@ test('NFR1: login p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { time
 
   const statusCounts = {};
   for (const r of records) {
-    const key = r.status === 0 ? 'error:' + r.error : String(r.status);
+    const made = r.status === 302 && r.location === '/' && /sid=[0-9a-f]{64}/.test(r.setCookie || '');
+    const key = r.status === 0 ? 'error:' + r.error : made ? 'session' : String(r.status) + ' ' + r.location;
     statusCounts[key] = (statusCounts[key] || 0) + 1;
   }
-  const ok = records.filter((r) => r.status === 200).map((r) => r.ms);
+  const ok = records.filter((r) => r.status === 302 && r.location === '/').map((r) => r.ms);
   const report = {
     loginsPerSecond: LOGINS_PER_SECOND,
     logins: records.length,
@@ -389,7 +429,7 @@ test('NFR1: login p95 < 200 ms at 6 logins/s (MVP burst), through nginx', { time
     clientTimerLagMs: { p95: r1(percentile(lags, 95)), max: r1(Math.max(...lags)) }
   };
   console.log('\n===== NFR1 login report =====\nLoad generator on the SAME machine as the stack: conservative, NOT a production figure.\n' + JSON.stringify(report, null, 2) + '\n');
-  assert.deepEqual(Object.keys(statusCounts), ['200'], 'every login succeeded (no 429, no 5xx)');
+  assert.deepEqual(Object.keys(statusCounts), ['session'], 'every login made a session (no 429, no 5xx, no error redirect)');
   assert.ok(report.loginLatencyMs.p95 < LOGIN_P95_LIMIT_MS, `login p95 ${report.loginLatencyMs.p95} ms must be < ${LOGIN_P95_LIMIT_MS} ms`);
 });
 

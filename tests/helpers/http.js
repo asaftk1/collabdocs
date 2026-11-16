@@ -2,8 +2,8 @@
 // API_BASE: the single entry point (nginx) used for everything else; defaults to the first replica URL.
 //
 // Phase 2: every document endpoint needs a session cookie. A client created with api(base) logs in
-// lazily: on its first call it registers a fresh random user through `base` and keeps that user's
-// cookie. The shared `client` and `clients` of this module use ONE user per test process (the same
+// lazily: on its first call it signs in a fresh random user through `base` (fake WorkOS) and keeps that
+// user's cookie. The shared `client` and `clients` of this module use ONE user per test process (the same
 // cookie on the nginx entry point and on each replica path, because sessions live in Postgres).
 // Use api(base, { auth: 'none' }) for an anonymous client, api(base, { cookie }) for a fixed cookie,
 // and newUser() for a second, independent user.
@@ -16,9 +16,9 @@ const entry = process.env.API_BASE ? process.env.API_BASE.replace(/\/$/, '') : u
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// One HTTP call. Returns { status, body (parsed JSON or null), headers }.
+// One HTTP call. Returns { status, body (parsed JSON or null), headers }. Redirects are not followed.
 async function rawCall(base, method, path, { body, rawBody, cookie, headers = {} } = {}) {
-  const options = { method, headers: { ...headers } };
+  const options = { method, headers: { ...headers }, redirect: 'manual' };
   if (rawBody !== undefined) {
     options.headers['content-type'] = options.headers['content-type'] || 'application/json';
     options.body = rawBody;
@@ -51,23 +51,81 @@ function randomEmail() {
   return 'user-' + crypto.randomBytes(6).toString('hex') + '@test.example';
 }
 
-const testPassword = 'correct horse battery';
+// ----- Phase 2e: login through the fake WorkOS (P2-E3) -----
+// The test plays the hosted sign-in page: it builds the one-time code the fake WorkOS accepts
+// (tests/helpers/fake-workos.js), then calls our callback like the browser would.
+// A nonce makes every code unique: the fake WorkOS accepts each code once, like WorkOS.
+const fakeCode = (profile) =>
+  'user.' + Buffer.from(JSON.stringify({ nonce: crypto.randomBytes(6).toString('hex'), ...profile })).toString('base64url');
 
-// Registers a new user through `base`. The nginx rate limit on auth endpoints can answer 429 when
-// many test processes register at once; that is retried with a short backoff.
-async function register(base, email = randomEmail(), password = testPassword) {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const res = await rawCall(base, 'POST', '/api/auth/register', { body: { email, password } });
-    if (res.status === 429) {
-      await sleep(250 + Math.random() * 250);
-      continue;
+// The value of cookie `name` in the Set-Cookie headers, as "name=value", or null.
+function setCookieValue(headers, name) {
+  for (const line of headers.getSetCookie ? headers.getSetCookie() : []) {
+    const pair = line.split(';')[0];
+    if (pair.startsWith(name + '=')) {
+      return pair;
     }
-    if (res.status !== 201) {
-      throw new Error('register failed: ' + res.status + ' ' + JSON.stringify(res.body));
-    }
-    return { id: res.body.id, email, password, cookie: sessionCookie(res.headers) };
   }
-  throw new Error('register: still rate limited after 40 attempts');
+  return null;
+}
+
+async function retry429(call) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const res = await call();
+    if (res.status !== 429) {
+      return res;
+    }
+    await sleep(250 + Math.random() * 250);
+  }
+  throw new Error('still rate limited after 40 attempts');
+}
+
+// C12: GET /api/auth/login. Returns the response, the state cookie ("wos_state=...") and the
+// parameters of the WorkOS authorize URL the app redirected to.
+async function startLogin(base, query = '') {
+  const res = await retry429(() => rawCall(base, 'GET', '/api/auth/login' + query));
+  const location = res.headers.get('location') || '';
+  const params = location ? Object.fromEntries(new URL(location).searchParams) : {};
+  return { res, location, params, stateCookie: setCookieValue(res.headers, 'wos_state') };
+}
+
+// C13: GET /api/auth/callback with a code and state, carrying the state cookie.
+function callback(base, { code, state, stateCookie, cookie }) {
+  const query = new URLSearchParams();
+  if (code !== undefined) query.set('code', code);
+  if (state !== undefined) query.set('state', state);
+  const cookies = [stateCookie, cookie].filter(Boolean).join('; ');
+  return retry429(() => rawCall(base, 'GET', '/api/auth/callback?' + query, { cookie: cookies || undefined }));
+}
+
+// A full WorkOS login of `profile` ({ email, email_verified?, id? }). Returns the callback response and
+// the session cookie ("sid=...") or null.
+async function workosLogin(base, profile, query = '') {
+  const start = await startLogin(base, query);
+  if (start.res.status !== 302) {
+    throw new Error('login redirect failed: ' + start.res.status);
+  }
+  const res = await callback(base, { code: fakeCode(profile), state: start.params.state, stateCookie: start.stateCookie });
+  return { res, cookie: setCookieValue(res.headers, 'sid'), start };
+}
+
+// A new session for an existing user (a second login through WorkOS).
+async function login(base, user) {
+  const { res, cookie } = await workosLogin(base, { email: user.email });
+  if (!cookie) throw new Error('login failed: ' + res.status + ' ' + res.headers.get('location'));
+  return cookie;
+}
+
+// Creates a new user through `base` and returns { id, email, cookie }: the first WorkOS login creates the
+// account (C13). The nginx rate limit on auth endpoints can answer 429 when many test processes log in at
+// once; that is retried with a short backoff (retry429).
+async function register(base, email = randomEmail()) {
+  const { res, cookie } = await workosLogin(base, { email });
+  if (!cookie) {
+    throw new Error('WorkOS login failed: ' + res.status + ' ' + res.headers.get('location'));
+  }
+  const me = await rawCall(base, 'GET', '/api/auth/me', { cookie });
+  return { id: me.body.id, email, cookie };
 }
 
 const sessions = new Map(); // session key -> Promise<cookie>
@@ -116,4 +174,7 @@ async function newUser(base = entry) {
   };
 }
 
-module.exports = { clients, client, api, newUser, register, rawCall, sessionCookie, randomEmail, testPassword, entry };
+module.exports = {
+  clients, client, api, newUser, register, login, rawCall, sessionCookie, randomEmail, entry,
+  fakeCode, setCookieValue, startLogin, callback, workosLogin, retry429
+};

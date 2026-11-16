@@ -11,6 +11,8 @@ Tested on Linux with Docker Engine and Compose v2 (v5.7 here). macOS and Windows
 
 ## Deploy
 
+First set up WorkOS, the sign-in service (see "Sign-in through WorkOS" below, step 1): CollabDocs has no login of its own, and the stack does not start without the two WorkOS values.
+
 <!-- deploy:start -->
 ```bash
 # Replace <REPO_URL> and <BRANCH> (the branch you were given; CollabDoc today).
@@ -19,14 +21,14 @@ cd collabdocs-repo/projects/CollabDocs
 cp .env.example .env
 printf 'BACKUP_UID=%s\nBACKUP_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
 mkdir -p backups
-# Now edit .env and set POSTGRES_PASSWORD (letters and digits only). Compose refuses to start while it is empty.
+# Now edit .env: set POSTGRES_PASSWORD (letters and digits only), WORKOS_API_KEY and WORKOS_CLIENT_ID. Compose refuses to start while any is empty.
 docker compose up -d --build --wait
 ```
 <!-- deploy:end -->
 
-Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`). You are sent to the sign-in page: create an account there (email and a password of at least 8 characters). Each user sees only their own documents.
+Then open <http://localhost:3000> (the port is `HTTP_PORT` in `.env`). You are sent to the sign-in page: "Sign in or create an account" (email and password, on WorkOS's page) or "Continue with Google". Each user sees only their own documents.
 
-Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only); `.env.example` leaves it empty on purpose, and `docker compose up` stops with "set POSTGRES_PASSWORD in .env" until you do. If you paste the whole block at once, it stops at that point: edit `.env`, then run the last command again.
+Before the last command, edit `.env` and set your own `POSTGRES_PASSWORD` (letters and digits only) and the two WorkOS values; `.env.example` leaves them empty on purpose, and `docker compose up` stops with "set POSTGRES_PASSWORD in .env" (or the WorkOS equivalent) until you do. If you paste the whole block at once, it stops at that point: edit `.env`, then run the last command again.
 
 **Another stack on the same machine.** The stack is named after the directory it runs from (`collabdocs`) and listens on `HTTP_PORT` (default 3000). If another CollabDocs stack runs on this machine, starting this one would recreate its containers and fail on the port. Before the first start, set a distinct `COMPOSE_PROJECT_NAME` and `HTTP_PORT` in `.env`.
 
@@ -57,11 +59,11 @@ http://localhost:3000/_replica/app2/api/docs
 
 ### Accounts and sessions (Phase 2)
 
-- Every `/api/docs` request needs the session cookie `sid` that `POST /api/auth/register` or `POST /api/auth/login` sets (`{ "email", "password" }` as JSON). Without it the answer is `401 {"error":"Authentication required"}`. If the database cannot be reached to check the session, the answer is `503 {"error":"Storage unavailable"}`, not 401.
-- `POST /api/auth/logout` ends the session on the server; `GET /api/auth/me` returns the signed-in user.
+- Every `/api/docs` request needs the session cookie `sid`, which the WorkOS sign-in sets (see below). Without it the answer is `401 {"error":"Authentication required"}`. If the database cannot be reached to check the session, the answer is `503 {"error":"Storage unavailable"}`, not 401.
+- `POST /api/auth/logout` ends the session on the server and answers `200 {"logoutUrl"}`, the WorkOS address the browser goes to next so the WorkOS session ends too (`204` when there is no WorkOS session to end); `GET /api/auth/me` returns the signed-in user.
 - Another user's document answers `404`, exactly like a document that does not exist. `DELETE /api/docs/:id` deletes your own document (`204`).
 - Sessions last 7 days and are stored in Postgres, so they work on both replicas and survive restarts.
-- nginx limits `login` and `register` to 10 requests per second per client address (bursts of 50); beyond that it answers `429`.
+- nginx limits `login`, `register` and `callback` under `/api/auth/` to 10 requests per second per client address (bursts of 50); beyond that it answers `429`.
 - **No TLS:** the stack serves plain HTTP, so cookies and passwords travel unencrypted. Run it only on a trusted machine or network until TLS is added (a recorded known gap). Set `COOKIE_SECURE=1` for the app services once it is served over HTTPS.
 
 Example with `curl`:
@@ -70,6 +72,45 @@ Example with `curl`:
 curl -c jar -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"a long password"}' http://localhost:3000/api/auth/register
 curl -b jar http://localhost:3000/api/docs
 ```
+
+### Sign-in through WorkOS (Phase 2e)
+
+WorkOS AuthKit handles sign-in and sign-up (email/password and Google); it is the only login. WorkOS only proves who the user is; the app then creates its own session as above.
+
+1. In the WorkOS dashboard (Staging environment): enable email + password and Google; under the application's Redirects, add `http://localhost:3000/api/auth/callback` (default redirect URI), the sign-in endpoint `http://localhost:3000/api/auth/login` and the sign-out URI `http://localhost:3000/login.html` (use your `HTTP_PORT`).
+2. In `.env` set `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` (staging values, from the dashboard). Keep them only in `.env`, which git ignores. If users open the app at another address than `http://localhost:<HTTP_PORT>`, set `PUBLIC_ORIGIN` to it.
+
+- `GET /api/auth/login[?provider=google]` sends the browser to WorkOS; WorkOS returns it to `GET /api/auth/callback`, which sets the `sid` cookie and goes back to the page the user came from. A failed sign-in returns to `/login.html?error=<reason>`. `POST /api/auth/register` and `POST /api/auth/login` do not exist.
+- The app stores no passwords. The password rules are WorkOS's (set in its dashboard).
+- Production needs HTTPS and your own Google OAuth client first (see `architecture-decisions.md`, P2-E4 and P2-E6).
+
+### Removing a user (P2-E8 open risk)
+
+The app does not hear about users deleted, or sessions revoked, in the WorkOS dashboard: such a user keeps access through their CollabDocs session for up to 7 days. To remove a user completely:
+
+1. Delete the user in the WorkOS dashboard (Users), so they cannot sign in again.
+2. Remove them from CollabDocs; this deletes their documents and sessions (documents first, because each document needs its owner). Replace the email:
+
+```
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v email="person@example.com"' <<'SQL'
+BEGIN;
+DELETE FROM documents WHERE owner_id = (SELECT id FROM users WHERE email = lower(:'email'));
+DELETE FROM users WHERE email = lower(:'email');
+COMMIT;
+SQL
+```
+
+The user's sessions are deleted with the user row; their open editor tabs lose the live connection within the 60 s session sweep. To end only their sessions (for example after a revocation in WorkOS) and keep the account, run `DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = lower(:'email'));` instead. This step is manual and has no automated test.
+
+### Wipe data (one-off, P2-E13)
+
+`scripts/wipe-data.sh` deletes every user, session and document, after a backup. Run it with the stack's database up:
+
+```
+docker compose run --rm --no-deps backup sh /scripts/wipe-data.sh --yes
+```
+
+It first writes `BACKUP_DIR/manual/collabdocs-pre-wipe-<time>.dump` (session rows excluded) and checks that the dump is readable; only then it empties the three tables in one transaction. The schema and the applied migrations stay. Without `--yes` it does nothing. The `manual/` folder is never pruned. Restore as described under "Restore", with that file.
 
 ### Live updates (Phase 2)
 
@@ -146,7 +187,9 @@ Data written after the chosen dump is lost (at most one interval, if the newest 
 
 ## Tests
 
-`npm test` first checks the SLA computation in `architecture-decisions.md` (`tests/docs`, no stack needed; also `npm run test:docs`). It then starts an isolated stack (project `collabdocs-test`, port 3180), runs the API tests through nginx, the load test on its own stack (login latency at 6 logins/s, then 100 and 400 writes/s), then the stack tests (backup, persistence, failover, health, real-time, monitoring, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
+`npm test` first checks the SLA computation in `architecture-decisions.md` (`tests/docs`, no stack needed; also `npm run test:docs`). It then starts an isolated stack (project `collabdocs-test`, port 3180) in WorkOS mode against a fake WorkOS (`tests/helpers/fake-workos.js`, no keys needed), runs the API tests through nginx, the load test on its own stack (login latency at 6 logins/s, then 100 and 400 writes/s), then the stack tests (backup, persistence, failover, health, real-time, monitoring, deploy), and removes the stack. It needs Docker and, for the deploy test, network access for image pulls. The deploy test clones the committed repository, so it only passes once the files are committed (set `DEPLOY_SOURCE=worktree` to test an uncommitted working tree).
+
+`npm run test:workos` is an opt-in test against a real WorkOS staging environment (it reads `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` from `.env` and skips itself without them). `npm test` never calls the real WorkOS.
 
 ## Known gaps
 

@@ -2,7 +2,6 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
-const { promisify } = require('util');
 const { Pool } = require('pg');
 const { Server } = require('socket.io');
 const { createAdapter } = require('@socket.io/redis-adapter');
@@ -28,6 +27,33 @@ pool.on('error', (err) => logError('idle database client error', err, 'storage')
 
 const instance = process.env.INSTANCE_NAME || 'local';
 const startedAt = Date.now();
+
+// ----- Phase 2e: identity provider (P2-E1, P2-E13, P2-S10) -----
+// WorkOS AuthKit proves identity (the only login since 2e-3); our own opaque session is created on the
+// callback. The provider label of the login metric is kept for the dashboard.
+const authProvider = 'workos';
+const workos = {
+  apiUrl: (process.env.WORKOS_API_URL || 'https://api.workos.com').replace(/\/+$/, ''),
+  apiKey: process.env.WORKOS_API_KEY || '',
+  clientId: process.env.WORKOS_CLIENT_ID || ''
+};
+// L4: the addresses WorkOS sends the browser back to come from configuration, never from the Host header.
+const publicOrigin = (process.env.PUBLIC_ORIGIN || 'http://localhost:3000').replace(/\/+$/, '');
+// Below nginx's 5 s proxy_read_timeout, so a hung or unreachable WorkOS gives the user the login page with
+// "unavailable" instead of an nginx 504 (and nginx does not retry the callback on the other replica).
+const workosTimeoutMs = 3000;
+
+function configError() {
+  if (!workos.apiKey || !workos.clientId) {
+    return 'WORKOS_API_KEY and WORKOS_CLIENT_ID are required';
+  }
+  try {
+    if (new URL(publicOrigin).origin !== publicOrigin) throw new Error();
+  } catch (err) {
+    return 'PUBLIC_ORIGIN must be an origin such as http://localhost:3000';
+  }
+  return null;
+}
 
 // Structured logging: one JSON object per line on stdout.
 function log(level, fields) {
@@ -68,14 +94,23 @@ const appErrors = new promClient.Counter({
 });
 const logins = new promClient.Counter({
   name: 'auth_logins_total',
-  help: 'Login attempts by result (success, invalid, rejected, error)',
-  labelNames: ['result'],
+  help: 'Login attempts by result (success, invalid, rejected, error) and provider (workos)',
+  labelNames: ['result', 'provider'],
   registers: [registry]
 });
+// NFR1 as redefined in P2-E2: for WorkOS logins this is our callback time WITHOUT the WorkOS call.
 const loginDuration = new promClient.Histogram({
   name: 'auth_login_duration_seconds',
-  help: 'Login request duration (NFR1: p95 < 200 ms)',
-  buckets: [0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1],
+  help: 'Login duration on our server, excluding WorkOS calls (NFR1: p95 < 200 ms)',
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1],
+  registers: [registry]
+});
+// P2-E2: the excluded part stays visible.
+const workosDuration = new promClient.Histogram({
+  name: 'workos_request_duration_seconds',
+  help: 'Duration of calls to the WorkOS API, by call and outcome',
+  labelNames: ['call', 'outcome'],
+  buckets: [0.05, 0.1, 0.2, 0.3, 0.5, 1, 2, 5],
   registers: [registry]
 });
 const pubsubErrors = new promClient.Counter({
@@ -92,7 +127,7 @@ new promClient.Gauge({
   }
 });
 for (const kind of ['storage', 'unhandled']) appErrors.inc({ kind }, 0);
-for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result }, 0);
+for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result, provider: authProvider }, 0);
 pubsubErrors.inc(0);
 
 // The route template keeps the label set small: "/api/docs/:id", never one series per document id.
@@ -111,12 +146,6 @@ function routeLabel(req) {
   return routeTemplates.has(template) ? template : 'other';
 }
 
-function loginResult(status) {
-  if (status === 200) return 'success';
-  if (status === 401) return 'invalid';
-  if (status >= 500) return 'error';
-  return 'rejected';
-}
 
 // In-process metrics, per replica; they reset when the process restarts.
 // /healthz and /metrics requests are not counted, so probes do not skew the numbers.
@@ -167,9 +196,12 @@ app.use((req, res, next) => {
       const route = routeLabel(req);
       httpRequests.inc({ method: req.method, route, status: String(res.statusCode) });
       httpDuration.observe({ method: req.method, route }, ms / 1000);
-      if (req.method === 'POST' && route === '/api/auth/login') {
-        logins.inc({ result: loginResult(res.statusCode) });
-        loginDuration.observe(ms / 1000);
+      // The WorkOS callback sets its result itself (it always answers with a redirect) and reports
+      // the time spent waiting for WorkOS, which NFR1 leaves out (P2-E2).
+      const result = res.locals.loginResult;
+      if (result) {
+        logins.inc({ result, provider: authProvider });
+        loginDuration.observe(Math.max(0, ms - (res.locals.workosMs || 0)) / 1000);
       }
     }
     // Prometheus scrapes every 15 s per replica; they are not logged (like X-Probe requests).
@@ -225,12 +257,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 // before the 401 of the status order).
 const json = express.json();
 
-// ----- Phase 2a: identity (P2-D2, P2-D2b) -----
+// ----- Phase 2a: sessions (P2-D2, P2-D2b) -----
 // Opaque server sessions: a random 32-byte token in an HttpOnly cookie; only its SHA-256 hash is
-// stored in Postgres. Passwords are hashed with scrypt (async, on the libuv thread pool).
-
-const scrypt = promisify(crypto.scrypt);
-const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+// stored in Postgres. No passwords are stored here: WorkOS proves identity (P2-E13).
 const sessionMaxAgeSeconds = 7 * 24 * 60 * 60;
 const tokenPattern = /^[0-9a-f]{64}$/;
 // ASCII only, so JavaScript's and Postgres's lower() always agree (the users.email CHECK).
@@ -240,52 +269,41 @@ const STORAGE_UNAVAILABLE = { error: 'Storage unavailable' };
 // Only the cookie flag needs TLS; the stack serves plain HTTP (TLS is a recorded known gap).
 const secureCookie = process.env.COOKIE_SECURE === '1' ? '; Secure' : '';
 
-async function hashPassword(password) {
-  const salt = crypto.randomBytes(16);
-  const key = await scrypt(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
-  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), key.toString('base64')].join('$');
-}
-
-async function verifyPassword(password, stored) {
-  const [scheme, N, r, p, salt, key] = stored.split('$');
-  if (scheme !== 'scrypt') {
-    return false;
-  }
-  const expected = Buffer.from(key, 'base64');
-  const actual = await scrypt(password, Buffer.from(salt, 'base64'), expected.length, { N: Number(N), r: Number(r), p: Number(p) });
-  return crypto.timingSafeEqual(actual, expected);
-}
-
-// Compared against when the email is unknown, so a login takes the same time either way.
-const dummyHash = hashPassword(crypto.randomBytes(16).toString('hex'));
-
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
-// The session token from the Cookie header, or null when there is none, it is malformed, or more
-// than one sid cookie is sent (a planted second cookie must not choose the session).
-function readToken(req) {
+// The value of the one cookie called `name`, or null when there is none or more than one is sent
+// (a planted second cookie must not choose the value).
+function readCookie(req, name) {
   const header = req.headers.cookie || '';
   const values = [];
   for (const part of header.split(';')) {
-    const [name, ...rest] = part.trim().split('=');
-    if (name === 'sid') {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) {
       values.push(rest.join('='));
     }
   }
-  return values.length === 1 && tokenPattern.test(values[0]) ? values[0] : null;
+  return values.length === 1 ? values[0] : null;
 }
 
-async function startSession(res, userId) {
+// The session token, or null when there is none, it is malformed, or more than one sid cookie is sent.
+function readToken(req) {
+  const value = readCookie(req, 'sid');
+  return value !== null && tokenPattern.test(value) ? value : null;
+}
+
+// workosSessionId: the WorkOS session behind this one (WorkOS logins only), for the logout URL (C14).
+async function startSession(res, userId, workosSessionId = null) {
   const token = crypto.randomBytes(32).toString('hex');
   await pool.query(
-    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
-    [sha256(token), userId, sessionMaxAgeSeconds]
+    'INSERT INTO sessions (token_hash, user_id, expires_at, workos_session_id) ' +
+      'VALUES ($1, $2, now() + make_interval(secs => $3), $4)',
+    [sha256(token), userId, sessionMaxAgeSeconds, workosSessionId]
   );
-  res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds}${secureCookie}`);
+  res.append('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds}${secureCookie}`);
 }
 
 function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie}`);
+  res.append('Set-Cookie', `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie}`);
 }
 
 // Status order (P2-D2b): 1. no or malformed cookie -> 401 without the database;
@@ -321,49 +339,172 @@ function requireJson(req, res, next) {
   next();
 }
 
-function credentials(body) {
-  const email = body && typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
-  const password = body && typeof body.password === 'string' ? body.password : null;
-  return { email, password };
+// ----- WorkOS sign-in (P2-E1, C12, C13; the only login since 2e-3, P2-E13) -----
+// POST /api/auth/register and POST /api/auth/login do not exist (C11).
+// The browser signs in on WorkOS's hosted page; WorkOS sends it back to the callback with a one-time
+// code; the code is exchanged server to server; then OUR session is created exactly as before.
+// WorkOS tokens are never used to authorize our requests.
+
+const stateCookie = 'wos_state';
+const stateMaxAgeSeconds = 600;
+const statePattern = /^[0-9a-f]{32}$/;
+const providers = { google: 'GoogleOAuth' };
+
+// Only a same-origin return path is accepted (the same rule as the login page's nextPath()).
+function safeNext(value) {
+  if (typeof value !== 'string' || !value) {
+    return '/';
+  }
+  try {
+    const target = new URL(value, publicOrigin);
+    return target.origin === publicOrigin ? target.pathname + target.search + target.hash : '/';
+  } catch (err) {
+    return '/';
+  }
 }
 
-app.post('/api/auth/register', requireJson, json, handle(async (req, res) => {
-  const { email, password } = credentials(req.body);
-  if (!email || !emailPattern.test(email) || email.length > 254) {
-    return res.status(400).json({ error: 'A valid email is required' });
+// One WorkOS API call with a timeout; its duration is recorded and added to res.locals.workosMs, so the
+// login histogram can leave it out (P2-E2). Throws on a network error or timeout.
+async function workosCall(res, call, method, apiPath, body) {
+  const start = process.hrtime.bigint();
+  let outcome = 'error';
+  try {
+    const response = await fetch(workos.apiUrl + apiPath, {
+      method,
+      headers: { Authorization: 'Bearer ' + workos.apiKey, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(workosTimeoutMs)
+    });
+    let parsed = null;
+    try {
+      parsed = await response.json();
+    } catch (err) {
+      // not JSON; handled by the caller through the status
+    }
+    outcome = String(response.status);
+    return { status: response.status, json: parsed };
+  } finally {
+    const ms = Number(process.hrtime.bigint() - start) / 1e6;
+    res.locals.workosMs = (res.locals.workosMs || 0) + ms;
+    workosDuration.observe({ call, outcome: outcome === 'error' ? 'error' : outcome[0] + 'xx' }, ms / 1000);
   }
-  if (!password || password.length < 8 || password.length > 200) {
-    return res.status(400).json({ error: 'Password must be 8 to 200 characters' });
-  }
-  const passwordHash = await hashPassword(password);
-  const { rows } = await pool.query(
-    'INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING id',
-    [crypto.randomUUID(), email, passwordHash]
-  );
-  if (rows.length === 0) {
-    return res.status(409).json({ error: 'Email already registered' });
-  }
-  await startSession(res, rows[0].id);
-  res.status(201).json({ id: rows[0].id, email });
-}));
+}
 
-app.post('/api/auth/login', requireJson, json, handle(async (req, res) => {
-  const { email, password } = credentials(req.body);
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
+// A claim of the access token WorkOS returned to us over TLS, server to server. It authorizes nothing
+// here: only the WorkOS session id ("sid") is read, to build the logout URL later.
+function tokenClaim(token, claim) {
+  try {
+    const payload = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload[claim] === 'string' && payload[claim].length <= 200 ? payload[claim] : null;
+  } catch (err) {
+    return null;
   }
-  if (password.length > 200) {
-    return res.status(401).json({ error: 'Invalid email or password' }); // never a valid password
+}
+
+// L3 as simplified in 2e-3 (W2): by WorkOS id, else a new row. Every row has a WorkOS id, so an email
+// is never used to attach an account. Returns null when the email already belongs to another WorkOS
+// user (account_conflict; users.email is unique).
+async function mapWorkosUser(workosUserId, email) {
+  const byId = await pool.query('SELECT id FROM users WHERE workos_user_id = $1', [workosUserId]);
+  if (byId.rows.length) {
+    return byId.rows[0].id;
   }
-  const { rows } = await pool.query('SELECT id, password_hash FROM users WHERE email = $1', [email]);
-  const ok = await verifyPassword(password, rows.length ? rows[0].password_hash : await dummyHash);
-  if (!ok || rows.length === 0) {
-    return res.status(401).json({ error: 'Invalid email or password' });
+  const created = await pool.query(
+    'INSERT INTO users (id, email, workos_user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id',
+    [crypto.randomUUID(), email, workosUserId]
+  );
+  if (created.rows.length) {
+    return created.rows[0].id;
   }
-  // Expired sessions of this user are removed here; there is no other cleanup job.
-  await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= now()', [rows[0].id]);
-  await startSession(res, rows[0].id);
-  res.json({ id: rows[0].id, email });
+  // A concurrent first login of the same WorkOS user may have created the row a moment ago.
+  const again = await pool.query('SELECT id FROM users WHERE workos_user_id = $1', [workosUserId]);
+  return again.rows.length ? again.rows[0].id : null;
+}
+
+// C12: GET /api/auth/login[?provider=google][&next=<same-origin path>] -> 302 to WorkOS.
+app.get('/api/auth/login', (req, res) => {
+  const provider = req.query.provider === undefined ? 'authkit' : providers[req.query.provider];
+  if (!provider) {
+    return res.status(400).json({ error: 'Unknown provider' });
+  }
+  const state = crypto.randomBytes(16).toString('hex');
+  const next = Buffer.from(safeNext(req.query.next)).toString('base64url');
+  res.append(
+    'Set-Cookie',
+    `${stateCookie}=${state}.${next}; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=${stateMaxAgeSeconds}${secureCookie}`
+  );
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id: workos.clientId,
+    redirect_uri: publicOrigin + '/api/auth/callback',
+    provider,
+    state
+  });
+  res.redirect(302, workos.apiUrl + '/user_management/authorize?' + query);
+});
+
+// C13: GET /api/auth/callback?code&state -> our session cookie and 302 to the return path; on a bad
+// state or code, or when WorkOS fails, 302 to /login.html?error=<reason> with no session; 503 when
+// the database is unavailable.
+app.get('/api/auth/callback', handle(async (req, res) => {
+  res.locals.loginResult = 'error'; // until the outcome is known (a thrown storage error stays "error")
+  res.append('Set-Cookie', `${stateCookie}=; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=0${secureCookie}`);
+  const fail = (reason, result) => {
+    res.locals.loginResult = result;
+    res.redirect(302, '/login.html?error=' + reason);
+  };
+  const { code, state } = req.query;
+  const saved = readCookie(req, stateCookie);
+  const [savedState, savedNext] = saved ? saved.split('.') : [];
+  if (typeof req.query.error === 'string' && typeof code !== 'string') {
+    return fail('cancelled', 'rejected'); // the user cancelled on WorkOS's page, or WorkOS refused
+  }
+  if (typeof code !== 'string' || !code || code.length > 512 || typeof state !== 'string' ||
+      !statePattern.test(state) || !savedState ||
+      !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(savedState.padEnd(32).slice(0, 32)))) {
+    return fail('invalid_state', 'invalid');
+  }
+  // The database first: when it is down the answer is 503 (C13, the status order of P2-D2b), and the
+  // one-time code is not spent on a login that could not create a session anyway.
+  await pool.query('SELECT 1');
+  let exchange;
+  try {
+    exchange = await workosCall(res, 'authenticate', 'POST', '/user_management/authenticate', {
+      client_id: workos.clientId,
+      client_secret: workos.apiKey,
+      grant_type: 'authorization_code',
+      code
+    });
+  } catch (err) {
+    logError('WorkOS unreachable', err);
+    return fail('unavailable', 'error');
+  }
+  if (exchange.status >= 400 && exchange.status < 500) {
+    return fail('invalid_code', 'invalid');
+  }
+  const user = exchange.json && exchange.json.user;
+  if (exchange.status !== 200 || !user || typeof user.id !== 'string' || typeof user.email !== 'string') {
+    log('error', { msg: 'WorkOS answered with an error', status: exchange.status });
+    return fail('unavailable', 'error');
+  }
+  const email = user.email.trim().toLowerCase();
+  if (!emailPattern.test(email) || email.length > 254) {
+    return fail('unsupported_email', 'rejected'); // ASCII emails only (P2-S5 A3)
+  }
+  const userId = await mapWorkosUser(user.id, email);
+  if (!userId) {
+    return fail('account_conflict', 'rejected');
+  }
+  await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= now()', [userId]);
+  await startSession(res, userId, tokenClaim(exchange.json.access_token, 'sid'));
+  res.locals.loginResult = 'success';
+  let next = '/';
+  try {
+    next = safeNext(Buffer.from(savedNext || '', 'base64url').toString('utf8'));
+  } catch (err) {
+    // keep "/"
+  }
+  res.redirect(302, next);
 }));
 
 app.post('/api/auth/logout', requireJson, handle(async (req, res) => {
@@ -371,10 +512,18 @@ app.post('/api/auth/logout', requireJson, handle(async (req, res) => {
   // the page tells the user that the session may still be valid on the server).
   clearSessionCookie(res);
   const token = readToken(req);
+  let workosSessionId = null;
   if (token) {
     // C7: the session's real-time sockets are closed on every replica (through Redis when it is up).
     io.in('session:' + sha256(token)).disconnectSockets(true);
-    await pool.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);
+    const { rows } = await pool.query('DELETE FROM sessions WHERE token_hash = $1 RETURNING workos_session_id', [sha256(token)]);
+    workosSessionId = rows.length ? rows[0].workos_session_id : null;
+  }
+  // C14 (P2-E8): the browser goes on to WorkOS's logout URL, which ends the WorkOS session too, so the
+  // next "Sign in" asks for credentials again.
+  if (workosSessionId) {
+    const query = new URLSearchParams({ session_id: workosSessionId, return_to: publicOrigin + '/login.html' });
+    return res.json({ logoutUrl: workos.apiUrl + '/user_management/sessions/logout?' + query });
   }
   res.status(204).end();
 }));
@@ -708,10 +857,22 @@ function setupRedis(url) {
   return { pub, sub };
 }
 
+const startupError = configError();
+if (startupError) {
+  log('error', { msg: 'invalid configuration: ' + startupError });
+  process.exit(1);
+}
+
 const redis = process.env.REDIS_URL ? setupRedis(process.env.REDIS_URL) : null;
 
 server.listen(port, () => {
-  log('info', { msg: 'CollabDocs running', port: Number(port), realtimeFanout: redis ? 'redis' : 'local only' });
+  log('info', {
+    msg: 'CollabDocs running',
+    port: Number(port),
+    realtimeFanout: redis ? 'redis' : 'local only',
+    authProvider,
+    publicOrigin
+  });
 });
 
 process.on('SIGTERM', () => {

@@ -89,7 +89,20 @@
       } catch (err) {
         // reported below
       }
-      if (!res || res.status !== 204) {
+      // C14 (P2-E8): 200 { logoutUrl } after a WorkOS login: going there ends the WorkOS session too,
+      // and WorkOS then returns the browser to the login page. 204: no WorkOS session to end.
+      if (res && res.status === 200) {
+        let logoutUrl = null;
+        try {
+          logoutUrl = (await res.json()).logoutUrl;
+        } catch (err) {
+          // fall through to the login page
+        }
+        if (typeof logoutUrl === 'string' && /^https?:\/\//.test(logoutUrl)) {
+          location.href = logoutUrl;
+          return;
+        }
+      } else if (!res || res.status !== 204) {
         alert('Signed out in this browser, but the server could not end the session' +
           (res ? ' (' + res.status + ')' : '') + '. It stays valid until it expires.');
       }

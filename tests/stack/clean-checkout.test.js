@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run, projectDir } = require('../helpers/compose');
+const { run, projectDir, workosFakeEnv } = require('../helpers/compose');
 
 const projectName = 'collabdocs-clean';
 const port = '3200';
@@ -24,6 +24,8 @@ test('npm ci, npm run test:docs and npm run test:api pass in a fresh clone of th
   const dir = path.join(tmp, 'repo', path.relative(top, projectDir));
   const env = {
     ...process.env,
+    // Phase 2e: the clone's stack runs in WorkOS mode against the fake WorkOS, like the main test stack.
+    ...workosFakeEnv(port),
     COMPOSE_PROJECT_NAME: projectName,
     HTTP_PORT: port,
     PROMETHEUS_PORT: '',

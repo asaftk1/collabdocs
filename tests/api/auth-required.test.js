@@ -11,7 +11,7 @@ const unknownId = '00000000-0000-4000-8000-000000000000';
 test('every document endpoint answers 401 for no cookie, a garbage cookie, an unknown token and a logged-out session', async () => {
   const own = (await client.post('/api/docs', { title: 'auth-required' })).body;
   const loggedOut = await register(entry);
-  assert.equal((await rawCall(entry, 'POST', '/api/auth/logout', { cookie: loggedOut.cookie, body: {} })).status, 204);
+  assert.ok([200, 204].includes((await rawCall(entry, 'POST', '/api/auth/logout', { cookie: loggedOut.cookie, body: {} })).status)); // 200 { logoutUrl } after a WorkOS login (C14)
 
   const credentials = {
     'no cookie': null,
@@ -76,7 +76,7 @@ test('write endpoints accept only application/json bodies (CSRF hardening): othe
   assert.equal(post.status, 415);
   const put = await rawCall(entry, 'PUT', '/api/docs/' + own.id, { rawBody: '{"content":"x","version":1}', cookie, headers: text });
   assert.equal(put.status, 415);
-  const reg = await rawCall(entry, 'POST', '/api/auth/register', { rawBody: 'email=a@b.c&password=12345678', headers: form });
-  assert.equal(reg.status, 415);
+  const out = await rawCall(entry, 'POST', '/api/auth/logout', { rawBody: 'x=1', cookie, headers: form });
+  assert.equal(out.status, 415);
   assert.equal((await client.get('/api/docs/' + own.id)).body.version, 1, 'the rejected PUT changed nothing');
 });

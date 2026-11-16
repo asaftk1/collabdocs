@@ -12,7 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + Phase 1 + Phase 2 (2026-11-13), approved by the Software Architect on 2026-11-14 (P2-S9 V0).** It replaces the approved Phase 0 + Phase 1 diagram and was checked against the code (`docker-compose.yml`, `nginx/`, `server.js`, `public/`, `monitoring/`, `scripts/backup.sh`), not copied from the Phase 2 target in the Phase 2 section.
+**Current state: as-built Phase 0 + Phase 1 + Phase 2 including sub-phase 2e (2026-11-16), approved by the Software Architect on 2026-11-16 (P2-S13 F2).** It replaces the 2d as-built diagram (approved 2026-11-14, P2-S9 V0; kept in git history) and was checked against the code (`docker-compose.yml`, `nginx/`, `server.js`, `public/`, `db/migrations/`, `scripts/`, `monitoring/`), not copied from the 2e target in `phase2e-plan.md`.
 
 ```mermaid
 flowchart TB
@@ -20,29 +20,35 @@ flowchart TB
   operator([Operator])
 
   subgraph PRES["Presentation layer: browser"]
-    login["login.html<br/>register + login<br/>vanilla JS"]
-    idx["index.html<br/>own documents list + create<br/>log out; to login on 401"]
+    login["login.html<br/>Sign in or create an account<br/>Continue with Google<br/>error reasons from the callback"]
+    idx["index.html<br/>own documents list + create<br/>log out: go to logoutUrl"]
     doc["doc.html<br/>textarea editor, 1 s autosave<br/>409 banner, draft on every input<br/>Socket.IO client, rules R1-R6<br/>503: quiet retrying status"]
   end
 
+  subgraph EXT["External identity (SaaS, HTTPS)"]
+    workos["WorkOS AuthKit<br/>hosted sign-in and sign-up page<br/>users, passwords, WorkOS session"]
+    google["Google OAuth<br/>staging: WorkOS shared credentials"]
+  end
+
   subgraph EDGE["Edge layer: Docker Compose, one host"]
-    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover, retry error/timeout<br/>/socket.io/ WebSocket upgrade<br/>login/register rate limit<br/>/metrics/prometheus: 404"]
+    nginx["nginx 1.27<br/>reverse proxy, host HTTP_PORT to :80<br/>passive failover, retry error/timeout<br/>/socket.io/ WebSocket upgrade<br/>rate limit: /api/auth/login, /callback<br/>/metrics/prometheus: 404"]
   end
 
   subgraph APP["Application layer: 2 stateless replicas, Node 22"]
-    app1["app1<br/>Express 4: REST API + static files<br/>custom auth: scrypt, session cookie<br/>owner filter on every document route<br/>Socket.IO: room per document, 60 s session sweep<br/>/healthz, /metrics, /metrics/prometheus"]
+    app1["app1<br/>Express 4: REST API + static files<br/>WorkOS login redirect + callback, own session cookie<br/>owner filter on every document route<br/>Socket.IO: room per document, 60 s session sweep<br/>/healthz, /metrics, /metrics/prometheus"]
     app2["app2<br/>same image as app1"]
   end
 
   subgraph DATA["Data layer"]
-    pg[("PostgreSQL 16<br/>documents + owner_id, version<br/>users, sessions<br/>named volume pgdata")]
+    pg[("PostgreSQL 16<br/>documents + owner_id, version<br/>users + workos_user_id, no passwords<br/>sessions + workos_session_id<br/>named volume pgdata")]
     redis[("Redis 7<br/>pub/sub only, no persistence<br/>soft dependency")]
   end
 
   subgraph OPS["Operations"]
-    schema["schema (one-shot)<br/>numbered SQL migrations<br/>advisory lock"]
+    schema["schema (one-shot)<br/>numbered SQL migrations 001-004<br/>advisory lock"]
     backup["backup<br/>hourly pg_dump, no session rows<br/>24 hourly + 7 daily"]
-    dumps[/"BACKUP_DIR<br/>host bind mount"/]
+    wipe["wipe-data.sh (one-off, by hand)<br/>checked dump, then empty<br/>users, sessions, documents"]
+    dumps[/"BACKUP_DIR<br/>host bind mount<br/>hourly, daily, manual"/]
     prom["Prometheus<br/>scrape every 15 s<br/>HighErrorRate, ReplicaDown,<br/>RealtimeFanoutDegraded"]
     am["Alertmanager<br/>no notification channel"]
     graf["Grafana<br/>read-only, provisioned dashboard"]
@@ -51,12 +57,16 @@ flowchart TB
   user --> login
   user --> idx
   user --> doc
-  login -- "HTTP: /api/auth/*, sets session cookie" --> nginx
-  idx -- "HTTP + cookie: GET/POST /api/docs" --> nginx
+  login -- "HTTP: GET /api/auth/login (302 to WorkOS)<br/>GET /api/auth/callback (sets session cookie)" --> nginx
+  user -- "HTTPS: hosted sign-in (browser redirect)" --> workos
+  workos -- "OAuth 2.0 redirect" --> google
+  idx -- "HTTP + cookie: GET/POST /api/docs<br/>POST /api/auth/logout" --> nginx
   doc -- "HTTP + cookie: GET/PUT /api/docs/:id<br/>PUT requires version, 409 on conflict" --> nginx
   doc -- "WebSocket + cookie: join, edit deltas, saved" --> nginx
   nginx -- "HTTP and WebSocket, load-balanced" --> app1
   nginx -- "HTTP and WebSocket, load-balanced" --> app2
+  app1 -- "HTTPS API: code exchange" --> workos
+  app2 -- "HTTPS API: code exchange" --> workos
   app1 -- "SQL via pg pool" --> pg
   app2 -- "SQL via pg pool" --> pg
   app1 -- "pub/sub per document room" --> redis
@@ -64,6 +74,9 @@ flowchart TB
   schema -- "SQL DDL at start" --> pg
   backup -- "pg_dump" --> pg
   backup -- "writes dump files" --> dumps
+  wipe -- "pg_dump, then TRUNCATE" --> pg
+  wipe -- "writes manual dump" --> dumps
+  operator -- "runs once" --> wipe
   prom -- "HTTP scrape /metrics/prometheus<br/>internal network" --> app1
   prom -- "HTTP scrape /metrics/prometheus<br/>internal network" --> app2
   prom -- "firing alerts" --> am
@@ -76,17 +89,25 @@ flowchart TB
   classDef p2 fill:#fde8d7,stroke:#c0612b,color:#000
   classDef p1chg fill:#e6f4ea,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
   classDef p0chg fill:#e8f0fe,stroke:#c0612b,stroke-width:3px,stroke-dasharray:6 3,color:#000
-  class login,redis,prom,am,graf,operator p2
-  class nginx,app1,app2,pg,backup p1chg
-  class idx,doc p0chg
-  class schema,dumps p1
+  classDef p2e fill:#efe4fb,stroke:#6b3fa0,color:#000
+  classDef p1e fill:#e6f4ea,stroke:#6b3fa0,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  classDef p2ee fill:#fde8d7,stroke:#6b3fa0,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  classDef p0e fill:#e8f0fe,stroke:#6b3fa0,stroke-width:3px,stroke-dasharray:6 3,color:#000
+  class redis,prom,am,graf,operator p2
+  class workos,google,wipe p2e
+  class login p2ee
+  class nginx,app1,app2,pg,schema,backup,dumps p1e
+  class idx p0e
+  class doc p0chg
 ```
 
 **Legend:**
-- Blue: built in Phase 0. Green: built in Phase 1. **Orange: new in Phase 2.** **Orange dashed border: an existing component changed in Phase 2.**
-- Changed in Phase 2: `index.html` (log out, 401 redirect), `doc.html` (socket client, R1-R6, draft on every input, retrying status), nginx (WebSocket location, auth rate limit, 404 for the Prometheus path), app1/app2 (auth, ownership, Socket.IO, sweep, Prometheus metrics), Postgres (`users`, `sessions`, `documents.owner_id`), backup (session rows excluded).
-- Differences from the approved Phase 2 target: Alertmanager has no notification channel (P2-S8 M2); the operator reaches the UIs on 127.0.0.1 only (M5); Grafana is read-only (M4); the backup service changed (P2-S6). `DELETE /api/docs/:id` exists in the API only; no page calls it.
-- Not shown: the `/_replica/app1|app2` test paths in nginx; migration `002` in the `schema` service (content change only); the Phase 0 JSON files in `data/` (unused). Handlers still call `pg`, Socket.IO, Redis and prom-client directly (no abstraction until Phase 3).
+- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), **purple new in 2e**.
+- Border: **purple dashed = changed in 2e**; orange dashed = changed in Phase 2 (2a-2d) and not changed again in 2e (`doc.html`).
+- Changed in Phase 2 (2a-2d): `index.html`, `doc.html` (socket client, R1-R6, draft on every input, retrying status), nginx (WebSocket location, auth rate limit, 404 for the Prometheus path), app1/app2 (sessions, ownership, Socket.IO, sweep, Prometheus metrics), Postgres (`users`, `sessions`, `documents.owner_id`), backup (session rows excluded).
+- Changed in 2e: `login.html` (two links, error reasons), `index.html` (logout follows `logoutUrl`), nginx (rate-limited paths `login` and `callback`), app1/app2 (WorkOS redirect and callback, no passwords, C11-C14), Postgres (migrations 003-004: `workos_user_id`, `workos_session_id`, no `password_hash`), `schema` (004), `backup` (mounts `wipe-data.sh`), `BACKUP_DIR` (`manual/`). New in 2e: WorkOS AuthKit, Google OAuth, `wipe-data.sh`.
+- Differences from the 2e target diagram (P2-E10): no user import (P2-E13); `wipe-data.sh` instead; no rollback flag. Differences from the Phase 2 target (unchanged since 2d): no notification channel (P2-S8 M2); monitoring UIs on 127.0.0.1 only (M5); read-only Grafana (M4); `DELETE /api/docs/:id` in the API only.
+- Not shown: the `/_replica/app1|app2` test paths in nginx; the test-only Compose file (`tests/compose.test.yml`: the fake WorkOS and Prometheus's DNS search domain, P2-S11); the Phase 0 JSON files in `data/` (unused). Handlers still call `pg`, Socket.IO, Redis, prom-client and the WorkOS API directly (no abstraction until Phase 3).
 
 ---
 
@@ -528,7 +549,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 
 # Phase 2: Off-the-shelf capabilities (identity, real-time, monitoring)
 
-**Status: Phase 2 complete. Plan approved; sub-phases 2a, 2b, 2c and 2d done (decisions P2-S5, P2-S7, P2-S8, P2-S9); the as-built diagram is approved; handoff in `phase2-handoff.md`, summary (input for Phase 3) in `phase2-summary.md`.**
+**Status: Phase 2 complete, including sub-phase 2e (WorkOS identity, reopened 2026-11-16, done 2026-11-16).** Sub-phases 2a-2d: decisions P2-S5, P2-S7, P2-S8, P2-S9. Sub-phase 2e: P2-E1 to P2-E13 and P2-S10 to P2-S13. The as-built diagram at the top of the file includes 2e (P2-S13 F2). Handoff in `phase2-handoff.md`, summary (input for Phase 3) in `phase2-summary.md`, both updated for 2e. 2e plan and option analysis: `phase2e-plan.md`.
 - The **Choice** of every decision below was explicitly approved by the Software Architect on 2026-11-12, from the option analysis in `phase2-plan.md`. This includes the `diverged` reset rule and the full SHA-256 hash (checklist items 14 and 15).
 - The Phase 2 plan was approved on the same day: the target diagram (below), sub-phases 2a-2d, and the test plan in `phase2-plan.md` section 6.
 - **Why** is written from the plan's analysis.
@@ -546,7 +567,7 @@ Phase 1 and Phase 2 reuse the same ids for different requirements. **In this sec
 | FR2 | Each user can access only their own documents (cross-user sharing is Phase 4). |
 | FR3 | Edits in one session propagate to other sessions viewing the same document in near real-time, without page refresh. |
 | FR4 | Application errors and operational signals are observable without reading raw container logs. |
-| NFR1 | Login latency: p95 < 200 ms at MVP scale. |
+| NFR1 | Login latency: p95 < 200 ms at MVP scale. **Redefined in 2e (P2-E2):** our server's handling of the login callback, excluding the WorkOS call. |
 | NFR2 | Edit-to-peer-visible latency: p95 < 500 ms. |
 | NFR3 | 5xx spike detection: an error rate of ≥ 1% over 1 minute is detectable within 5 minutes. |
 | NFR4 | Scale headroom: 10x MVP load without re-architecture (re-tuning is fine). |
@@ -591,6 +612,8 @@ Stable: the document shape `{ id, title, content, version, createdAt, updatedAt 
 | C8 | New `GET /api/auth/me`: 200 `{ id, email }` or 401. |
 | C9 | Real-time channel at `/socket.io/` (websocket transport). Handshake: cookie + Origin; `connect_error` with `data.code` `"unauthorized"` or `"unavailable"`. Client → server: `join { docId }` (ack ok / `not_found` / `unavailable`) and `edit { docId, base, from, to, text }`. Server → client: `edit` (to room members except the sender) and `saved { docId, version, hash }`. Client rules R1-R6 (P2-D3b). |
 | C10 | New `GET /metrics/prometheus` (Prometheus text format), reachable on the internal network only. The JSON `GET /metrics` is unchanged. |
+
+**Changed in 2e (P2-E9, C11-C14):** C5 and C6 are removed (C11); sign-in is `GET /api/auth/login` (C12) and `GET /api/auth/callback` (C13); C7 logout answers `200 { logoutUrl }` after a WorkOS sign-in (C14). Details and the return path, error reasons and status order: P2-E9, P2-S11.
 
 ---
 
@@ -685,6 +708,8 @@ Sub-phase 2c was completed on 2026-11-13; its implementation decisions M1-M14 we
 
 Sub-phase 2d was completed on 2026-11-14; its decisions V0-V5 (as-built diagram, NFR1 test, deploy measurement, SLA test, sessions excluded from backups, clean-checkout runs the SLA test) were approved the same day (P2-S9).
 
+5. **2e WorkOS identity (added 2026-11-16, in PLAN):** reopens P2-D2. WorkOS proves identity (email/password and Google sign-in); our own sessions stay. Approved: P2-E1 to P2-E9, and the 2e plan (target diagram, sub-phases 2e-1 to 2e-4, test plan in `phase2e-plan.md`; P2-E10). Runs before the Phase 3 worksheet. **2e-1 in progress (2026-11-16):** the architect set up the WorkOS staging environment (keys in the git-ignored `.env` only); the localhost check (P2-E4) and the hash-import check (P2-E7 a) passed; the Google linking check (P2-E7 b) passed (linked in both import modes). Decisions P2-E11 (import as not verified) and P2-E12 (legacy 8-character rule) approved. **Open check (c) in P2-E11 must run before 2e-3**; it does not block 2e-2. **2e-2 implemented and approved (2026-11-16; manual check passed; findings in P2-S11):** migration 003, WorkOS mode behind `AUTH_PROVIDER` (default `custom`), C11-C14, L1-L4 (P2-S10), the fake WorkOS in the test stacks. Last full run (`DEPLOY_SOURCE=worktree npm test`): docs 2/2, api 91/91, load 3/3 (NFR1 callback p95 21.2 ms at 6 logins/s, all 360 logins made a session), stack 31/33. The two failures: clean-checkout (the new files are not committed yet, expected) and the `/metrics/prometheus` test (the host's DNS now adds `search .`, with which the `wget` inside the Prometheus image cannot resolve any name; reproduced outside the test with a fresh container and fixed by overriding the search domain; not caused by 2e-2). Mutation checks: attaching by an unverified email is caught by `stack/auth-legacy.test.js`; skipping the state check and not storing the WorkOS session id are caught by `api/auth.test.js`. After the DNS fix (P2-S11) the Prometheus test passes. **2e-3 revised (P2-E13): no import; back up, wipe the data, WorkOS only.** Plan and W1-W4 approved (P2-S12). **2e-3 implemented (2026-11-16):** `scripts/wipe-data.sh`, migration 004, the legacy path, the rollback flag, `login-legacy.html`, scrypt and the legacy tests removed; WorkOS values required by Compose; README deploy needs WorkOS first. Last full run (`DEPLOY_SOURCE=worktree npm test`): docs 2/2, api 89/89, load 3/3 (NFR1 callback p95 20.2 ms, 360/360 logins made a session), stack 27/28; the one failure is clean-checkout (new files not committed yet, expected). Mutation checks: keeping `password_hash` fails AC1 check (3) (`stack/auth.test.js`); wiping before the dump fails `stack/wipe.test.js` (the dump restores 0 users). Migration 004's guard checked by hand on a scratch database at the 003 state with a user without a WorkOS id: it stops with its message and changes nothing (not part of `npm test`). **Dev stack wiped and upgraded (2026-11-16, on the architect's yes):** the first run stopped before deleting anything because `./backups` belonged to root (created by Docker on Nov 10; the same cause made the `backup` service unhealthy, so the dev stack had no hourly backups since then); after the architect changed the owner, `wipe-data.sh` wrote `backups/manual/collabdocs-pre-wipe-20261116T144500Z.dump` (7,876 bytes; `pg_restore --list` shows the `users`, `documents` and `schema_migrations` data; a restore into a scratch database gave 3 users, 0 sessions, 4 documents, the counts before the wipe minus the session rows that are never dumped), then emptied the tables (users 0, sessions 0, documents 0). The restart applied `004_workos_only.sql`; `users` now has `created_at, email, id, workos_user_id`, all `NOT NULL`. All services are healthy, including `backup` (first hourly dump written right after the restart). Smoke check: `/login.html` shows the WorkOS sign-in, `GET /api/auth/login` redirects to WorkOS, `POST /api/auth/register` answers 404. **2e-4 done (2026-11-16, F1-F4 approved in P2-S13):** the as-built diagram at the top of this file, P2-D5's table with WorkOS (AC9 self-test updated to the new chosen rows), P2-D2 superseded, README runbook "Removing a user" (its SQL checked once on the dev stack with an unknown email: 0 rows), `phase2-summary.md` and `phase2-handoff.md` updated. Final run (`DEPLOY_SOURCE=worktree npm test`): docs 2/2, api 89/89, load 3/3 (NFR1 callback p95 20.8 ms, 360/360 sessions), stack 27/28 (clean-checkout, expected before the commit; the README deploy passed in 14 s). Opt-in `npm run test:workos`: 2/2 with the rotated staging key. **The architect's manual check on the dev stack passed** (Google sign-in and document persistence, logout re-prompts, a new email account sees an empty list; the optional linking check was skipped). Commit "Phase 2e: WorkOS identity" authorized by the architect on 2026-11-16; the clone-mode deploy and clean-checkout results after it are reported to the architect (not written into the committed file).
+
 Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or more automated tests per acceptance criterion).
 
 ---
@@ -719,7 +744,10 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
 
 ## P2-D2. Authentication: provider, credential form, password hashing
 
-**Affects:** FR1, FR2, NFR1, P2-D1. **Status:** Choice approved.
+**Affects:** FR1, FR2, NFR1, P2-D1. **Status:** Choice approved (2026-11-12). **REOPENED on 2026-11-16 by the Software Architect; SUPERSEDED on 2026-11-16 as built in 2e:** provider and password hashing by P2-E1 and P2-E13 (WorkOS is the only login, no passwords are stored); the credential form (opaque server session) is kept.
+- **Reason for reopening:** the architect wants **Google sign-in** and wants **password security handled by a managed provider** instead of by us. These are items 1 and 2 of this decision's Tradeoff ("managed security" and "MFA, social login and SSO"). The switch is made now, while only a few components depend on auth (`requireUser`, the Socket.IO handshake, `join`, logout, the session sweep), instead of after Phase 3 and Phase 4 add more dependents. The market stays B2C (P2-D1 is not reopened).
+- **What changes:** the **provider** (custom → WorkOS) and the **password hashing** (scrypt is removed after the cutover) are superseded by **P2-E1** once sub-phase 2e is built. The **credential form** (opaque server session in our `sessions` table) is **kept**.
+- The text below is the historical record of the 2a-2d system; it no longer describes the running system for provider and hashing.
 
 - **Choice:**
   - **Provider:** custom (own `users` and `sessions` tables in Postgres, own endpoints C5-C8).
@@ -961,20 +989,21 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
 
 ## P2-D5. Combined SLA
 
-**Affects:** NFR5, AC9. **Status:** Choice (computation method and conclusion) approved.
+**Affects:** NFR5, AC9. **Status:** Choice (computation method and conclusion) approved. **Table and conclusion updated for 2e on 2026-11-16 (P2-E5 figures, P2-S13 F1):** WorkOS is outside the app process, so the chosen rows now carry its 0.999 factor; the 2a-2d rows are kept as "Before 2e".
 
 - **Choice:**
   - Availability = App × DB × Auth × Real-time, with the worksheet baselines: app 99.9%, managed PostgreSQL 99.95%, Auth0/WorkOS 99.9%, Pusher/Ably 99.9%.
-  - Components inside the app process count as 1.0: custom auth (P2-D2) and Socket.IO (P2-D3, bounded by the app).
+  - Components inside the app process count as 1.0: Socket.IO (P2-D3, bounded by the app); before 2e also the custom auth (P2-D2). Since 2e, WorkOS (P2-E1) is a vendor factor of 0.999.
   - Redis counts as 1.0 under the soft-dependency reading, and as 0.999 under the strict reading.
-  - **Conclusion:** 99.85% (Redis soft) ≥ the B2C target of 99.5%, so **the target is met**. The 99.85% figure may be quoted only once `stack/realtime-redis-degraded.test.js` passes. The strict 99.75% is always shown alongside, and also meets the target.
+  - **Conclusion:** 99.75% (Redis soft) ≥ the B2C target of 99.5%, so **the target is met**. The soft figure may be quoted only while `stack/realtime-redis-degraded.test.js` passes. The strict 99.65% is always shown alongside, and also meets the target. The WorkOS factor is conservative: an outage blocks only new logins, existing sessions keep working (P2-E5).
   - **Condition for the soft reading (reworded in 2b, P2-S7 B1):** while Redis is down or hung, the service keeps working: persistence, REST, new handshakes and local (same-replica) live delivery continue at baseline latency, and no replica restarts. The degraded-Redis test proves exactly this, for a stopped and for a paused Redis. The condition does **not** include "no late delivery": after a paused Redis resumes, outage edits can reach the other replica late; this is accepted because R1 never applies a delta on a mismatched base.
 
 | Combination | Product | Availability | Downtime/yr | B2C 99.5% (43.8 h) | B2B 99.9% (8.76 h) | B2G 99.95% (4.38 h) |
 |---|---|---|---|---|---|---|
-| **Chosen, Redis soft:** custom auth + Socket.IO | 0.999 × 0.9995 | **99.85%** | 13.1 h | met | missed | missed |
-| **Chosen, Redis strict** | 0.999 × 0.9995 × 0.999 | **99.75%** | 21.9 h | met | missed | missed |
-| WorkOS or Auth0 + Socket.IO (not chosen) | 0.999 × 0.9995 × 0.999 | 99.75% | 21.9 h | met | missed | missed |
+| **Chosen, Redis soft:** WorkOS + Socket.IO (2e) | 0.999 × 0.9995 × 0.999 | **99.75%** | 21.9 h | met | missed | missed |
+| **Chosen, Redis strict:** WorkOS + Socket.IO (2e) | 0.999 × 0.9995 × 0.999 × 0.999 | **99.65%** | 30.6 h | met | missed | missed |
+| Before 2e, Redis soft: custom auth + Socket.IO (not chosen any more) | 0.999 × 0.9995 | 99.85% | 13.1 h | met | missed | missed |
+| Before 2e, Redis strict (not chosen any more) | 0.999 × 0.9995 × 0.999 | 99.75% | 21.9 h | met | missed | missed |
 | Auth0 + Pusher (not chosen) | 0.999 × 0.9995 × 0.999 × 0.999 | 99.65% | 30.7 h | met | missed | missed |
 
 - **Why:**
@@ -1282,12 +1311,369 @@ Approved by the Software Architect at the end of sub-phase 2d (2026-11-14). Choi
 
 ---
 
+## Sub-phase 2e: WorkOS identity (reopens P2-D2)
+
+Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach our sessions only by hand, so access can last up to 7 days (P2-E8). The **Choice** of P2-E1 to P2-E9 was explicitly approved by the Software Architect on 2026-11-16. **Considered, Tradeoff and Revisit when are DRAFT** until the architect confirms they can explain them. WorkOS facts below were checked in the WorkOS documentation on 2026-11-16 (pages named inline). Nothing in 2e is implemented yet; the as-built diagram and P2-D5's table are updated only at the end of 2e.
+
+---
+
+## P2-E1. Identity provider and integration pattern
+
+**Affects:** FR1, FR2, NFR1, NFR5, AC1-AC4, P2-D2, P2-D2b, P2-D3c, P2-D5. **Status:** Choice approved (Option A, 2026-11-16).
+
+- **Choice:**
+  - **WorkOS AuthKit (hosted login page) proves who the user is:** email/password and Google sign-in. The browser is redirected to WorkOS and comes back to our callback.
+  - **Our own session is created on the callback.** The app exchanges the one-time code with WorkOS on the server, maps the WorkOS user to our `users` row, and creates an opaque session exactly as in P2-D2: a random 32-byte token in an `HttpOnly; SameSite=Lax` cookie, only its SHA-256 hash in `sessions`, 7-day expiry.
+  - **WorkOS tokens do not authorize our requests.** Everything after login is unchanged: the P2-D2b status order, the owner filter, the Socket.IO handshake and `join` check, logout disconnect, the 60 s sweep, backups without session rows.
+  - Kept from P2-D2: the credential form. Replaced: the provider and the password hashing (scrypt is removed after the cutover).
+- **Why:**
+  - **Architect's reason:** "The system is collaborative and live, so logout must revoke the session immediately and also close the user's socket connection, without waiting for a token to expire. A keeps AC1, socket auth, the sweep and backups unchanged, and existing users aren't logged out at cutover."
+  - **Reopen reason:** Google sign-in and managed password security (P2-D2 Tradeoff items 1 and 2), done while few components depend on auth.
+  - **FR1:** our logout still deletes the session row and disconnects that session's sockets (C7), so revocation stays immediate.
+  - **Cost:** WorkOS pricing: "First 1 million monthly active users free", and AuthKit includes email + password, social login, passkeys and MFA (workos.com/pricing). Scenario S-B peaks at 10,000 + 90,000 × 11 = **1,000,000 MAU in month 12**, exactly at the free limit, so year 1 costs **$0** in both scenarios. Above 1M MAU the price is $2,500/month per extra million.
+  - **NFR1** is redefined in P2-E2 (our callback does no password hashing). **NFR5** is recomputed in P2-E5.
+- **Considered (DRAFT):**
+  - **A. WorkOS for identity, our sessions stay (chosen).** See Why.
+  - **B. WorkOS owns the sessions** (WorkOS sealed-session cookie and short-lived JWT access tokens, our `sessions` table removed).
+    - Advantages: less code to own; no database read per request.
+    - Disadvantages: logout takes effect only when the access token expires, which breaks AC1's revocation; the handshake, the sweep and the logout disconnect need a redesign.
+  - **C. Our login page, WorkOS password APIs behind it.**
+    - Advantages: C5-C8 stay as they are; the smallest UI change.
+    - Disadvantages: no Google sign-in without the redirect flow anyway; we still handle passwords in transit.
+  - **D. Stay custom, add an identity interface in Phase 3, swap later.**
+    - Advantages: no risk now; fits Phase 3's theme.
+    - Disadvantages: no Google sign-in; the switch costs more after Phase 3 and Phase 4 add dependents.
+- **Tradeoff (DRAFT):** Given up:
+  1. **Login no longer works offline from the vendor:** a WorkOS outage blocks new logins (existing sessions keep working).
+  2. **User records also live at WorkOS:** lock-in, and two user stores to keep in step (our `users` row maps to a WorkOS user id).
+  3. **Two session layers** (WorkOS's and ours) that can disagree; see the WorkOS logout/revocation decision still to be approved.
+  4. **Control over end-to-end login time** (P2-E2).
+  5. **End-to-end login in tests:** clean-checkout tests use a fake WorkOS (P2-E3).
+- **Revisit when (DRAFT):** MAU approaches 1,000,000 or WorkOS pricing changes; WorkOS outages show up in login errors; P2-D1 moves to B2B (AuthKit's enterprise SSO fits this pattern, organizations are added); session lookups show in database CPU at 10x (the P2-D2 trigger still applies to our sessions).
+
+---
+
+## P2-E2. NFR1 redefined: our server's callback time
+
+**Affects:** NFR1, P2-S9 V1. **Status:** Choice approved (2026-11-16).
+
+- **Choice:**
+  - **NFR1 now reads:** p95 < 200 ms for **our server's handling of the login callback**, **excluding the WorkOS code-exchange call**, at MVP scale.
+  - The total time the user waits (redirects to WorkOS and Google, their pages, the code exchange) is no longer bound by NFR1.
+  - The WorkOS call gets its own latency histogram, so the excluded part stays visible.
+  - The P2-S9 V1 load test keeps its shape (6 logins/s, 60 s, through nginx) but drives the callback against the fake WorkOS (P2-E3), whose answer takes about 0 ms, so the measured p95 is our time only.
+- **Why:**
+  - **Architect's approval:** gives up control over the login time itself in exchange for security and Google sign-in.
+  - **Math:** our part is the state check (in memory), one indexed user read or upsert (≈ 1-2 ms) and one session insert (≈ 1-2 ms), so ≈ 5-10 ms against 200 ms. The scrypt cost of ≈ 50 ms (P2-D2) disappears, and with it the libuv thread-pool load in P2-D2's 10x math (NFR4).
+  - The end-to-end path has 2 or more round trips over the internet (≈ 300-600 ms, P2-D2 Why), which we cannot control or test from a clean checkout.
+- **Considered (DRAFT):**
+  - **Keep NFR1 end-to-end at 200 ms.** Advantage: describes what the user feels. Disadvantage: not achievable with a hosted login, and not testable offline.
+  - **End-to-end with a new target (for example p95 < 1 s), measured in production.** Advantage: honest about the user's experience. Disadvantage: no automated test from a clean checkout; depends on WorkOS and Google.
+- **Tradeoff (DRAFT):** the NFR1 number no longer describes what the user feels; a slow WorkOS or Google login shows only in the separate histogram, and nothing fails a test because of it.
+- **Revisit when (DRAFT):** users complain about login time; the WorkOS-call histogram p95 rises above about 1 s; or login moves back in-house.
+
+---
+
+## P2-E3. Test strategy for an external identity provider
+
+**Affects:** AC1-AC4, AC8, NFR1, P2-S2. **Status:** Choice approved (2026-11-16).
+
+- **Choice:**
+  - **AC tests use a fake WorkOS:** a small HTTP service in the test stack that implements only the WorkOS calls we use (authorization redirect, code exchange, user creation for the import, logout URL) and returns known test users. The app reaches it through its configured WorkOS base URL.
+  - **One opt-in test against a real WorkOS staging environment**, run only when the WorkOS staging credentials are set in the environment, as its own npm script. The default `npm test` skips it.
+  - Google sign-in end-to-end stays a **manual check** by the architect (Google's page cannot be driven by our tests).
+- **Why:**
+  - HowToWork: every acceptance criterion has an automated test that runs from a clean checkout. A clean checkout has no WorkOS secrets (the P2-D2 testability argument).
+  - The fake keeps AC1-AC4 meaningful: they test *our* callback, sessions, revocation and ownership, which is the code we own.
+  - The opt-in test catches the fake drifting away from the real WorkOS API.
+- **Considered (DRAFT):**
+  - **Real WorkOS staging in every run.** Advantage: no drift. Disadvantages: secrets needed in every checkout; network-dependent and flaky; breaks the clean-checkout rule.
+  - **Replace the WorkOS SDK inside the app process (in-process mock).** Advantage: fastest. Disadvantages: does not exercise the HTTP path; puts test seams into the app.
+- **Tradeoff (DRAFT):** the fake can diverge from the real WorkOS, and only the opt-in test notices, only when someone runs it. Google sign-in is never tested automatically.
+- **Revisit when (DRAFT):** the opt-in test fails while the default suite passes (the fake drifted); or CI with stored secrets exists (then run the opt-in test there on every change).
+
+---
+
+## P2-E4. HTTPS is a go-live requirement
+
+**Affects:** P2-D2b (known TLS gap), P2-S6, FR1. **Status:** Choice approved (2026-11-16).
+
+- **Choice:**
+  - **HTTPS is a hard requirement before going live** (any deployment that is not on the developer's machine). The cookie's `Secure` flag (`COOKIE_SECURE`) is set there.
+  - **TLS is not built in 2e.** 2e runs locally against a WorkOS staging environment, and the "No TLS" gap stays open locally until go-live.
+  - **Check (first implementation step of 2e): whether a WorkOS staging environment accepts an `http://localhost` redirect URI.** *Result (2e-1, 2026-11-16): **accepted.*** The architect registered `http://localhost:3000/api/auth/callback` (default), `http://localhost:*/api/auth/callback`, the initiate-login URI `http://localhost:3000/api/auth/login` and the sign-out URI `http://localhost:3000/login.html`; the dashboard accepted all four. `tests/workos/staging.test.js` (opt-in) confirms that WorkOS sends ports 3000 and 3180 on to the hosted sign-in page, and that an unregistered URI is refused (WorkOS redirects it to its `redirect-uri-invalid` page instead of returning an HTTP error). No local TLS or tunnel is needed in 2e.
+- **Why:**
+  - Without TLS, the session cookie and the one-time login code travel in plain text and can be stolen on the network.
+  - WorkOS states for sign-out URLs: "The protocol of the URL must not be http: in production environments" (workos.com/docs/user-management/sessions).
+- **Considered (DRAFT):**
+  - **Build TLS inside 2e.** Advantage: closes the gap early. Disadvantage: certificates and nginx work in 2e for a system that only runs locally.
+  - **Keep it a known gap with no gate.** Rejected: a live system with an identity provider over plain HTTP leaks session tokens.
+- **Tradeoff (DRAFT):** until go-live, cookies and codes travel unencrypted on the local machine; acceptable only on localhost.
+- **Revisit when (DRAFT):** the first non-local deployment is planned; then TLS gets its own decision (for example, TLS at nginx with Let's Encrypt, or a managed load balancer).
+
+---
+
+## P2-E5. Combined SLA with WorkOS
+
+**Affects:** NFR5, AC9, P2-D5. **Status:** Choice (figures and conclusion) approved (2026-11-16).
+
+- **Choice:**
+  - WorkOS is outside the app process, so it gets its own factor: the worksheet baseline 0.999 (the same baseline P2-D5 uses for Auth0/WorkOS).
+  - **Conclusion for the planned 2e system:** 99.75% (Redis soft) ≥ the B2C target of 99.5%. The strict reading gives 99.65%, which also meets it.
+  - P2-D5's table describes the system as built. It is replaced with these rows **at the end of 2e**, when WorkOS is actually in the system; the AC9 test (`tests/docs/sla.test.js`) then checks the new rows.
+
+| Combination (planned, 2e) | Product | Availability | Downtime/yr | B2C 99.5% (43.8 h) | B2B 99.9% (8.76 h) | B2G 99.95% (4.38 h) |
+|---|---|---|---|---|---|---|
+| WorkOS + Socket.IO, Redis soft | 0.999 × 0.9995 × 0.999 | 99.75% | 21.9 h | met | missed | missed |
+| WorkOS + Socket.IO, Redis strict | 0.999 × 0.9995 × 0.999 × 0.999 | 99.65% | 30.6 h | met | missed | missed |
+
+- **Why:**
+  - Downtime per year = (1 − A) × 8,760 h. 0.999 × 0.9995 × 0.999 = 0.99750 → 21.9 h; × 0.999 again = 0.99650 → 30.6 h. The B2C budget is 43.8 h, so the margin falls from 30.7 h (P2-D5) to 21.9 h (soft).
+  - **Honesty notes:**
+    1. 0.999 is the worksheet's baseline, not WorkOS's published SLA (not checked).
+    2. **The factor is conservative:** with P2-E1, a WorkOS outage blocks only *new* logins. Users with a session keep editing. Multiplying by 0.999 counts a login-only outage as a full outage.
+    3. P2-D5's notes still apply: the DB baseline assumes managed Postgres, and everything runs on one host.
+- **Considered (DRAFT):**
+  - **Count WorkOS as 1.0** because existing sessions survive an outage. Advantage: closer to what users experience. Disadvantage: hides that new users and users whose session expired cannot log in.
+- **Tradeoff (DRAFT):** about 8.8 h/year more modelled downtime than P2-D5; B2B (99.9%) moves further away (with the P2-D5 gap-analysis fixes, 99.89% instead of 99.99%).
+- **Revisit when (DRAFT):** P2-D1 changes market; WorkOS publishes an SLA below 99.9%; or measured login failures caused by WorkOS exceed the modelled 8.76 h/year.
+
+---
+
+## P2-E6. Google OAuth credentials
+
+**Affects:** P2-E1, P2-E4. **Status:** Choice approved (2026-11-16).
+
+- **Choice:**
+  - **During 2e:** the WorkOS staging environment's **shared Google credentials** (provider `GoogleOAuth`). WorkOS: "WorkOS provides a default Google Client ID and Client Secret combination", available only in staging; Google's screen shows WorkOS's name and logo (workos.com/docs/integrations/google-oauth).
+  - **Before go-live (together with HTTPS, P2-E4):** our own Google OAuth client:
+    1. a Google Cloud project with an OAuth consent screen;
+    2. an OAuth client of type "Web application";
+    3. its authorized redirect URI is the one shown in the WorkOS Dashboard (Authentication → OAuth providers → Google → Manage);
+    4. the client ID and secret are pasted into WorkOS under "Your app's credentials";
+    5. the app is **published** in Google (otherwise users get "Access Blocked");
+    6. no extra scopes, so Google app verification is not needed for sign-in.
+- **Why:** building and testing 2e needs no Google setup; the production setup is a known checklist and does not change our code (only WorkOS Dashboard configuration).
+- **Considered (DRAFT):**
+  - **Our own Google client from the start.** Advantage: our branding on Google's screen from day one. Disadvantage: Google Console work and one more secret during development.
+- **Tradeoff (DRAFT):** during 2e, Google's consent screen shows WorkOS's name and logo; the production Google client is untested until go-live.
+- **Revisit when (DRAFT):** the first non-local deployment; or a demo needs our own branding.
+
+---
+
+## P2-E7. Migration of existing users and cutover
+
+**Affects:** FR1, FR2, AC1, AC4, P2-D2, P2-E1. **Status:** Choice approved (2026-11-16), with the architect's addition (linking test). **SUPERSEDED on 2026-11-16 by P2-E13:** there are no real users, so no existing account needs to survive the switch (architect, 2026-11-16; replaced by P2-E13). No import is built and the rollback flag is removed. The staging check results below stay as a record; `scripts/workos-hash.js` is kept until the architect says otherwise.
+
+- **Choice:**
+  1. **One-time import script:** creates each existing user in WorkOS with their existing scrypt hash and stores the returned WorkOS user id in a new `users.workos_user_id` column.
+  2. **Hash conversion:** our stored `scrypt$16384$8$1$<salt b64>$<key b64>` becomes WorkOS's PHC format `$scrypt$v=1$n=16384,r=8,p=1,kl=64$<salt>$<hash>`, base64 with the `=` padding trimmed, `password_hash_type: "scrypt"` (workos.com/docs/migrate/other-services).
+  3. **Our `users.id` stays the internal key**, so `documents.owner_id` and every ownership check are unchanged.
+  4. **A user whose import fails** gets a password reset through WorkOS.
+  5. **Existing sessions stay valid** at cutover: nobody is logged out.
+  6. **Rollback:** the custom login path stays behind a configuration flag for one release; then scrypt and `users.password_hash` are removed (after 2e, its own step). **In that removal step, `password_hash` is cleared or dropped for imported users too, and a test proves no user row holds a hash** (architect's addition, 2026-11-16; see P2-E10).
+  7. **Required staging checks before cutover**, results recorded in this decision:
+     - **(a) Hash import:** one user with a known password is imported and logs in with that password in staging. *Result (2e-1, 2026-11-16): **passed.*** `tests/workos/staging.test.js` (opt-in) hashes an 8-character lowercase password exactly as `server.js` does, converts it with `scripts/workos-hash.js`, imports it with `email_verified: true`, logs in with the password through the WorkOS API (200, same user id), and is rejected with a wrong password (400 `invalid_credentials`). Mutation checks: a salt encoded as text instead of bytes, or a wrong key length, are rejected, so WorkOS uses the salt as decoded bytes like our code. Further findings: (1) a password below the WorkOS policy (10 characters, complexity 3) still logs in after import, so existing users are not locked out by the policy; (2) a user imported with `email_verified: false` gets 403 `email_verification_required` on password login (a one-time email code); (3) the staging environment routes `@example.com` to a seeded test SSO connection (`sso_required`), so tests use `@example.net`.
+     - **(b) Google linking (architect's addition):** an imported email/password user then signs in with Google using the same email; check whether WorkOS links it to the same WorkOS user (same user id) or creates a second user. **If WorkOS does not link them, work stops and the consequence for existing users is brought to the architect before continuing.** *Result (2e-1, 2026-11-16, run by the architect with `tests/workos/linking-check.js`): **linked, in both import modes.*** Round 1, imported with `email_verified: false`: the Google sign-in returned the same WorkOS user id (`authentication_method` GoogleOAuth), 1 user with that email. Round 2, imported with `email_verified: true`: the same result. The WorkOS event log (read by the agent) confirms both rounds and adds one fact: **in round 1 the Google sign-in changed the user's `email_verified` from false to true** (`user.updated` event). The work does not stop; the consequence of that fact is recorded in P2-E11.
+- **Why:** users keep their passwords, documents keep their owners, nobody is logged out, and there is a way back. Plain `scrypt` in PHC format is a supported import type (`bcrypt, scrypt, firebase-scrypt, ssha, ssha256, pbkdf2, and argon2`, workos.com/docs/reference/user-management/user/create). The documentation does not say whether the salt is used as decoded bytes (as our code does), so check (a) proves it.
+- **Considered (DRAFT):**
+  - **Everyone resets their password.** Advantage: simplest, no hash conversion. Disadvantage: every user is interrupted.
+  - **Switch with no rollback flag.** Advantage: less code. Disadvantage: no way back if the WorkOS path fails in production.
+- **Tradeoff (DRAFT):** for one release, two login paths exist in the code; the user record lives in two places that must stay in step.
+- **Revisit when (DRAFT):** check (a) fails (then the migration moves to password resets); check (b) shows no linking (then the architect decides how existing users are matched); or the rollback flag is still in the code after one release.
+
+---
+
+## P2-E8. WorkOS logout and WorkOS-side revocation
+
+**Affects:** FR1, AC1, AC3, P2-D3c, P2-E1, P2-E4. **Status:** Choice approved (2026-11-16), with the open risk recorded as the architect asked.
+
+- **Choice:**
+  - **Included in 2e:** our logout also ends the **WorkOS** session: after deleting our session and disconnecting its sockets (C7), the response gives the browser WorkOS's logout URL to go to. Without this, on a shared computer, "Sign in" would sign the previous user straight back in.
+  - **Deferred:** reacting to changes made **on the WorkOS side** (`session.revoked`, `user.deleted`, workos.com/docs/events), by webhook or by the Events API. Until then, a user deleted or a session revoked in the WorkOS Dashboard is also removed from our database by hand (a runbook step).
+- **Why:**
+  - A webhook needs a public HTTPS endpoint, which waits for go-live (P2-E4).
+  - In B2C nobody except us manages users in WorkOS, so WorkOS-side changes are rare and made by us.
+- **Considered (DRAFT):**
+  - **Poll the WorkOS Events API from the app.** Advantage: works without a public address, could be in 2e. Disadvantage: a third background job (next to the sweep and metrics); a cursor to store.
+  - **Webhook in 2e.** Advantage: immediate. Disadvantage: needs a tunnel or TLS now.
+- **Tradeoff (DRAFT):** WorkOS-side deletions and revocations do not reach our sessions automatically.
+- **Open risk (recorded at the architect's request):** **a user deleted, or a session revoked, in the WorkOS Dashboard keeps access through our session for up to 7 days** (our session expiry, P2-D2), including open sockets, unless the runbook step is done. Owner: Software Architect. Status: open.
+- **Revisit when (DRAFT):** going live with HTTPS; or the first time anyone besides us manages users in WorkOS.
+
+---
+
+## P2-E9. Contract and schema changes (C11-C14, migration 003)
+
+**Affects:** C5-C8, P2-D2b, AC1-AC4, AC8, `login.html`, nginx. **Status:** Choice approved (2026-11-16).
+
+- **Choice:**
+
+| # | Change |
+|---|---|
+| C11 | `POST /api/auth/register` and `POST /api/auth/login` (C5, C6) are **removed**. Registration and login happen on WorkOS's hosted page. |
+| C12 | New `GET /api/auth/login[?provider=google]`: 302 to WorkOS; sets a short-lived state cookie (protects the login flow against cross-site forgery). |
+| C13 | New `GET /api/auth/callback?code&state`: on success sets our session cookie and 302 to `/index.html`; on a bad state or code, 302 to `/login.html?error=…` with no session; 503 when the database is unavailable. |
+| C14 | `POST /api/auth/logout` (C7): `200 { "logoutUrl": "…" }`, the WorkOS logout URL the browser goes to next; 204 when there is no WorkOS session. Deleting our session and disconnecting its sockets is unchanged. |
+
+  - **Unchanged:** C1-C4, C8 (`GET /api/auth/me`), C9, C10; the document shape and the version/409 mechanism.
+  - **`login.html`:** two buttons, "Sign in" and "Continue with Google".
+  - **nginx rate limit:** moves to `/api/auth/login` and `/api/auth/callback`.
+  - **Migration 003:** `users.workos_user_id` (text, unique, nullable until the import is done); `users.password_hash` becomes nullable; `sessions.workos_session_id` (text, nullable, needed for the WorkOS logout URL).
+  - **Effect on P2-D2b:** the generic login 401, the 409 on a duplicate email and the email-enumeration gap now belong to WorkOS's hosted page, not to us.
+- **Why:** the hosted login (P2-E1, Google sign-in) replaces our password endpoints; everything after the session cookie exists stays the same, so C1-C4 and C8-C10 do not change.
+- **Considered (DRAFT):**
+  - **Keep `POST /api/auth/login` and `/register` as aliases that answer with a redirect URL.** Advantage: old clients keep working. Disadvantage: two ways to do one thing; we have no other clients.
+- **Tradeoff (DRAFT):** the login contract is now a browser redirect flow, so non-browser clients cannot log in with email and password through our API.
+- **Revisit when (DRAFT):** a non-browser client (mobile app, CLI) is planned.
+
+---
+
+## P2-E10. Sub-phase 2e plan: target diagram, sub-phases, test plan
+
+**Affects:** P2-E1 to P2-E9, AC1-AC9, NFR1. **Status:** Choice approved (2026-11-16), with the architect's change to AC1.
+
+- **Choice:**
+  - **Target diagram:** the planned 2e diagram in `phase2e-plan.md` section 1 (WorkOS and Google as an external identity layer on the login path only; changed: `login.html`, `index.html`, nginx, app1/app2, Postgres, `schema`; new: the one-shot user import). It replaces the cumulative diagram at the top of this file only as the as-built version at the end of 2e.
+  - **Sub-phases:** 2e-1 WorkOS staging checks (stop and report if localhost is refused or Google linking fails); 2e-2 login through WorkOS; 2e-3 import and cutover; 2e-4 verification and documentation.
+  - **Test plan:** `phase2e-plan.md` section 3. **AC1 (architect's change):** the existing "salted password hashes" check is **kept for the legacy login path** while the rollback flag exists; **added:** "no password material is stored for users created through WorkOS"; **added for the removal step:** when the flag and scrypt are removed, a test asserts that `password_hash` is cleared or dropped for imported users too.
+- **Why:** the order puts the three unknowns (localhost callback, hash import, Google linking) first, before any code depends on them; the AC1 change keeps the hash guarantee for as long as hashes are still created, and closes it when they are removed, so no stored hash is left behind unchecked.
+- **Considered (DRAFT):**
+  - **Replace the AC1 hash check outright** (the first proposal). Advantage: one check fewer. Disadvantage: the legacy path would still create hashes with no test, and imported hashes could stay in the database after the removal.
+  - **One sub-phase for login and import together.** Advantage: fewer gates. Disadvantage: a failed import would block the login work.
+- **Tradeoff (DRAFT):** four gates make 2e slower; the removal-step test runs only when that later step happens.
+- **Revisit when (DRAFT):** a 2e-1 check fails (the plan changes before 2e-2); or the removal step is scheduled (then its test is written first).
+
+---
+
+## P2-E11. Existing users are imported as "email not verified"
+
+**Affects:** FR1, P2-E7, 2e-3. **Status:** Choice approved (2026-11-16). **SUPERSEDED on 2026-11-16 by P2-E13** (no import, so no import mode): there are no real users, so no existing account needs to survive the switch (architect, 2026-11-16; replaced by P2-E13). **Open check (c) is superseded too and will not be run.**
+
+- **Choice:** the one-time import (P2-E7) creates every existing user with `email_verified: false`.
+- **Why:**
+  - The custom sign-up (P2-D2) never checked that a user owns their email address, so marking them verified would state something we do not know.
+  - Effect measured in 2e-1 (P2-E7 a): such a user's first password login gets 403 `email_verification_required`, a one-time code sent to the mailbox. Only the mailbox owner can pass it.
+  - **What this protects against ("pre-account hijacking"):** someone registered *another person's* email in our app before the owner did, and knows that password. With "not verified", that person cannot log in with the password without a code from the owner's mailbox.
+  - **Limit found in 2e-1 (P2-E7 b):** a Google sign-in by the real owner **links** to the imported user **and sets `email_verified` to true**. After that, the protection above depends on whether WorkOS still accepts the old imported password for that user. This is not known yet: **open check (c)**.
+- **Open check (c) (SUPERSEDED with this decision, not run):** import a user as "not verified" with a known throwaway password, sign in with Google as the owner, then try the password. *Result: not run yet.* If the password still works, the pre-account-hijacking risk stays open for every existing user who later signs in with Google, and this decision comes back to the architect (the alternative below closes it).
+- **Considered (DRAFT):**
+  - **Import as "verified".** Advantage: no extra step for existing users. Disadvantage: the password of a squatted email works at once; we would state an ownership we never checked.
+  - **Import without password hashes** (every existing user resets their password by email or uses Google). Advantage: closes pre-account hijacking completely, because no password survives the import. Disadvantage: every existing user is interrupted once.
+- **Tradeoff (DRAFT):** every existing user enters one email code at their first password login after the cutover.
+- **Revisit when (DRAFT):** check (c) shows the old password still works after a Google link; or the number of existing users makes the one-time code a support burden.
+
+---
+
+## P2-E12. Legacy registration keeps the 8-character rule while the rollback flag exists
+
+**Affects:** P2-E7 (rollback flag), P2-E9, AC1. **Status:** Choice approved (2026-11-16). **SUPERSEDED on 2026-11-16 by P2-E13:** there are no real users, so no existing account needs to survive the switch (architect, 2026-11-16; replaced by P2-E13); the legacy registration path is removed with the rollback flag.
+
+- **Choice:** on the legacy path (rollback flag set to custom), `POST /api/auth/register` keeps its current rule: a password of at least 8 characters (P2-S5). It is not raised to the WorkOS policy.
+- **Why:**
+  - The WorkOS staging policy (as set by the architect on 2026-11-16) is at least 10 characters, complexity 3. It applies on WorkOS's hosted pages, which show their own messages, so the WorkOS path needs no policy text of ours.
+  - The legacy path lives for one release only, and 2e-1 showed that passwords below the WorkOS policy still log in after import (P2-E7 a), so a legacy registration made during a rollback is not lost at the next import.
+  - Copying WorkOS's "complexity 3" rule into our code would duplicate a rule we do not own.
+- **Considered (DRAFT):**
+  - **Disable registration on the legacy path.** Advantage: no new weaker passwords, and no users created only in our database. Disadvantage: nobody can sign up during a rollback.
+  - **Raise the legacy rule to 10 characters.** Advantage: closer to the WorkOS policy. Disadvantage: still not the same rule (no complexity check); more code for one release.
+- **Tradeoff (DRAFT):** users registered during a rollback can have passwords weaker than the WorkOS policy, and they exist only in our database until the import runs again (the import is idempotent, P2-E7).
+- **Revisit when (DRAFT):** the rollback flag is used for longer than one release; or the WorkOS password policy is changed.
+
+---
+
+## P2-S10. Sub-phase 2e-2 implementation choices (L1-L4)
+Approved by the Software Architect on 2026-11-16, before 2e-2 started (option analysis in `phase2e-plan.md` section 4.1). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **L1. The app talks to WorkOS with plain `fetch`**
+  - **Choice:** three calls without an SDK: build the authorize URL, exchange the code (`POST /user_management/authenticate`), build the logout URL. The WorkOS base URL is a setting, so tests point it at the fake WorkOS.
+  - **Why:** no new dependency (P1 item 7A); the fake WorkOS stays a plain HTTP server; the opt-in staging test already calls the same endpoints.
+  - **Considered (DRAFT):** the `@workos-inc/node` SDK (maintained helpers and types, but a dependency for three calls, and the fake would have to match the SDK's expectations).
+  - **Tradeoff (DRAFT):** WorkOS API changes are ours to follow; nothing warns us at upgrade time except the opt-in test.
+  - **Revisit when (DRAFT):** we use more WorkOS features (organizations, events, MFA management), or the opt-in test breaks on an API change.
+- **L2. Two static login pages while the rollback flag exists**
+  - **Choice:** the server serves `login.html` (two buttons) in `workos` mode and `login-legacy.html` (the current form) in `custom` mode, at the same `/login.html` address.
+  - **Why:** no new endpoint (no contract change); the legacy page is deleted together with the flag.
+  - **Considered (DRAFT):** one page that asks the server which mode is on (one page, but a new endpoint and a contract change).
+  - **Tradeoff (DRAFT):** two pages to keep in step for one release.
+  - **Revisit when (DRAFT):** the rollback flag is removed (then the legacy page goes).
+- **L3. Mapping a WorkOS user to our `users` row on the callback**
+  - **Choice:** (1) by `workos_user_id`; (2) if there is none, by email **only when WorkOS reports `email_verified: true`**, and the WorkOS id is then stored on that row; (3) otherwise a new row is created. **Architect's addition:** the fake WorkOS and the tests cover `email_verified: false`: no match by email, a new user row is created.
+  - **Consequence found while implementing (needs the architect's confirmation):** `users.email` is unique, so step (3) cannot create a second row with an email that already exists. For `email_verified: false` **and** an email that already belongs to another row, the callback creates no session and sends the browser to `/login.html?error=account_conflict`. In practice this needs an unverified WorkOS user whose email already exists in our table, which WorkOS normally prevents (an imported unverified user must confirm a code before login, P2-E7 a).
+  - **Why:** an existing user keeps their documents even if their import failed; an account is never attached by an email nobody proved.
+  - **Considered (DRAFT):** by `workos_user_id` only (an unimported legacy user would get a second, empty account).
+  - **Tradeoff (DRAFT):** a user whose email is unverified at WorkOS and already in our table cannot log in until WorkOS has verified the email.
+  - **Revisit when (DRAFT):** the import (2e-3) has stored every `workos_user_id` (then step 2 is only a safety net), or users change their email at WorkOS.
+- **L4. `PUBLIC_ORIGIN` setting for the addresses WorkOS sends the browser back to**
+  - **Choice:** the callback and sign-out addresses are built from a `PUBLIC_ORIGIN` setting (default `http://localhost:${HTTP_PORT}`), not from the request's `Host` header.
+  - **Why:** a forged `Host` header cannot change where WorkOS sends the one-time code.
+  - **Considered (DRAFT):** the request's `Host` header (no setting, but attacker-controlled input decides the redirect target).
+  - **Tradeoff (DRAFT):** one more setting to get right per deployment; a wrong value breaks login (WorkOS refuses an unregistered address).
+  - **Revisit when (DRAFT):** the app is served from more than one public address.
+
+---
+
+## P2-S11. Sub-phase 2e-2 implementation findings (1-6) and test-stack DNS fix
+Approved by the Software Architect on 2026-11-16, after the architect's manual check against the WorkOS staging environment passed (email and password sign-in, Google sign-in, logout asks for credentials again, return to the document after sign-in). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+1. **Return path through WorkOS.** `GET /api/auth/login` accepts `?next=` (a same-origin path, checked again on the server); the callback returns there instead of always to `/`. Keeps the Phase 2a behaviour of the login page. Considered: always `/index.html` (simpler, but a user opening a document link lands on the list). Revisit when: other return targets are needed.
+2. **The callback checks the database before calling WorkOS** (`SELECT 1`). A database outage gives 503 (C13, P2-D2b order) instead of "unavailable" after a 3 s wait, and no one-time code is spent on a login that cannot create a session. Found in the full run: with Postgres down, the app's connection attempts held up the WorkOS call until it timed out. Tradeoff: one extra query per login (about 1 ms). Revisit when: login rate makes the extra query visible.
+3. **WorkOS call timeout 3 s**, below nginx's 5 s `proxy_read_timeout`, so a hung or unreachable WorkOS gives the login page with "unavailable", not an nginx 504 with a retry on the other replica. Tradeoff: a WorkOS answer slower than 3 s counts as a failure. Revisit when: the WorkOS-call histogram shows normal answers near 3 s.
+4. **Callback error reasons** `cancelled`, `invalid_state`, `invalid_code`, `unavailable`, `account_conflict`, `unsupported_email`, shown as text by `login.html`; an unknown `provider` gets 400; ASCII-only emails (P2-S5 A3) apply to WorkOS users too. **Architect's addition:** the `account_conflict` message tells the user how to sign in to the account (Google with that address, or email and password plus the WorkOS confirmation code). Revisit when: emails beyond ASCII are needed.
+5. **L3 consequence confirmed:** an unverified WorkOS email that already belongs to another account gets no account and no session (`account_conflict`), because `users.email` is unique.
+6. **Metrics:** `auth_logins_total` has a `provider` label; `auth_login_duration_seconds` leaves out the time spent waiting for WorkOS (NFR1 as redefined in P2-E2); new `workos_request_duration_seconds{call, outcome}`. The Grafana dashboard is unchanged and still works. Revisit when: the dashboard gets a WorkOS panel.
+- **Test-stack DNS fix (architect's instruction):** the test Compose file (`tests/compose.test.yml`, renamed from `tests/compose.workos-fake.yml`) gives the Prometheus container an explicit DNS search domain. On this machine the host resolver hands containers `search .`, with which the `wget` inside the Prometheus image cannot resolve any name (the `/metrics/prometheus` test failed). Only test stacks are changed; Prometheus itself was never affected. Considered: changing the test to query through Prometheus's API (no Compose change, but a different check than C10's). Revisit when: the Prometheus image or the host resolver changes.
+
+---
+
+## P2-E13. No user migration: back up, wipe the data, WorkOS is the only login
+
+**Affects:** FR1, FR2, AC1, AC4, AC8, P2-E7, P2-E11, P2-E12, P2-E9 (C11), P2-E10, 2e-3. **Status:** Choice approved by the Software Architect on 2026-11-16; the mechanism W1-W4 approved the same day (P2-S12).
+
+- **Choice:**
+  - **No import of existing users.** Instead: take a `pg_dump` backup, then **wipe the data** (`users`, `sessions`, `documents`), **keeping the schema and the migrations**.
+  - **WorkOS becomes the only login:** the rollback flag (`AUTH_PROVIDER`), the legacy login path (`POST /api/auth/register`, `POST /api/auth/login`), `login-legacy.html`, scrypt and `users.password_hash`, and the legacy tests are removed.
+  - **Kept for now:** `scripts/workos-hash.js` (until the architect says otherwise).
+  - **AC1 checks (P2-E10) after 2e-3:** check (1) "salted hashes on the legacy path" is **removed** with the legacy path; check (2) "no password material for users created through WorkOS" stays; check (3) runs now instead of one release later: **`users` has no `password_hash` column**, so no user row can hold a hash.
+  - **Documents that reference users:** `documents.owner_id` is `NOT NULL REFERENCES users (id)` with no `ON DELETE` action, so Postgres refuses to delete a user who still owns documents; `sessions.user_id` is `ON DELETE CASCADE`. The wipe therefore removes **documents, sessions and users together in one transaction**: no document can be left without its owner, and every document is deleted with the users (they are covered by the backup).
+- **Why:**
+  - There are no real users (architect, 2026-11-16), so P2-E7's import, P2-E11's import mode, P2-E12's legacy rule and open check (c) protect nothing.
+  - One login path instead of two: less code, no rollback path to keep secure, and AC1 check (3) can run at once.
+  - The backup first keeps the data recoverable if the assumption "no real users" turns out wrong.
+- **Considered (DRAFT):**
+  - **Import as planned (P2-E7).** Advantage: users and documents survive. Disadvantage: import script, hash conversion, rollback flag and two login paths for one release, all for users who do not exist.
+  - **Keep the data, remove only the legacy login.** Advantage: nothing deleted. Disadvantage: legacy rows without a WorkOS id stay attached only by verified email (L3 step 2), and their password hashes would have to be cleared anyway.
+- **Tradeoff (DRAFT):** all current accounts and documents are gone from the running system (only in the backup); there is no rollback to the custom login; deploying from the README now needs a WorkOS environment (P1-NFR5's "clean machine" includes a WorkOS account).
+- **Revisit when (DRAFT):** real users exist before a future identity change (then a migration like P2-E7 is needed again); or WorkOS must be replaced (there is no fallback login).
+
+---
+
+## P2-S12. Sub-phase 2e-3 implementation choices (W1-W4)
+Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-plan.md` section 5.1). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **W1. Backup and wipe by a one-shot script.** `scripts/wipe-data.sh --yes`, run by hand in the `backup` service (`docker compose run --rm --no-deps backup sh /scripts/wipe-data.sh --yes`): `pg_dump` to `BACKUP_DIR/manual/collabdocs-pre-wipe-<UTC time>.dump` (session rows excluded, P2-S9 V4; the folder is never pruned), `pg_restore --list` check, then one transaction `TRUNCATE documents, sessions, users`. Without `--yes`, or if the dump fails or is unreadable, nothing is wiped. Considered: the wipe inside migration 004 (automatic, but any upgrading instance loses its data and the backup depends on memory). Tradeoff: one manual step. Revisit when: a second instance with real data exists.
+- **W2. Migration 004.** Drops `users.password_hash`, sets `users.workos_user_id NOT NULL`, and first refuses (clear error, no change) while any user has no WorkOS id, so "wipe, then upgrade" is enforced. L3 is simplified: by WorkOS id, else a new row; an email already in use gives `account_conflict` (step 2, attach by verified email, is removed). Considered: drop the column only and keep L3 (dead code once every row has a WorkOS id). Tradeoff: a user whose WorkOS account is deleted and re-created with the same email cannot reach the old account without a manual database change. Revisit when: accounts must survive a WorkOS account change.
+- **W3. README deploy test with the fake WorkOS.** The test plays the README's "edit `.env`" step with fake WorkOS values and adds the test Compose file. Considered: a real WorkOS staging environment in the test (secrets, breaks the clean-checkout rule). Tradeoff: the deploy test never touches the real WorkOS (covered by the opt-in `npm run test:workos`). Revisit when: CI with stored WorkOS secrets exists.
+- **W4. Opt-in staging test kept.** The hash-import check is marked historical; it stays with `scripts/workos-hash.js` until the architect removes both. Revisit when: the architect decides on `workos-hash.js`.
+
+---
+
+## P2-S13. Sub-phase 2e-4 verification and documentation choices (F1-F4)
+Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-plan.md` section 6.1). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
+
+- **F1. P2-D5's table:** the P2-E5 rows are the "Chosen" rows (99.75% soft, 99.65% strict); the 2a-2d rows stay as "Before 2e (not chosen any more)", so the cost of moving login out of the process is visible. The AC9 test reads the new rows. Considered: only the new rows. Revisit when: P2-D5 is restructured or the market changes.
+- **F2. As-built diagram:** WorkOS and Google as an external identity layer, `wipe-data.sh` as a one-off operation; test-only parts not shown. Considered: without `wipe-data.sh`. Revisit when: the next phase changes a component or a connection.
+- **F3. Runbook for the P2-E8 open risk:** README "Removing a user" (delete in WorkOS, then documented SQL). Considered: a `remove-user.sh` script with a test. Tradeoff: manual and untested SQL. Revisit when: users are removed more than rarely.
+- **F4. One commit** "Phase 2e: WorkOS identity" (when the architect says so). Considered: one commit per sub-phase (files changed in all of them). Tradeoff: the sub-phases are not separate in git history; this file and `phase2e-plan.md` record them.
+
+---
+
 ## Phase 2 summary table
 
 | # | Decision | Chosen | Main driver | Accepted gap |
 |---|---|---|---|---|
 | P2-D1 | Market | B2C | NFR5 met on one host; self-serve shape | No SSO or compliance; low ARPU |
-| P2-D2 | Auth | Custom, opaque PG session, scrypt | NFR1 (≈ 50-85 ms), cost, offline tests, no SLA factor | Security is ours; no MFA or SSO |
+| P2-D2 | Auth (**superseded 2026-11-16** by P2-E1, P2-E13; session form kept) | Custom, opaque PG session, scrypt | NFR1 (≈ 50-85 ms), cost, offline tests, no SLA factor | Security is ours; no MFA or SSO |
 | P2-D2b | Auth rules | 401 / 404 / generic login 401 / 409 duplicate; SameSite + JSON; rate limit; 401-503-401 order | AC2, AC4, AC7 | No TLS (known gap); email enumeration on signup |
 | P2-S5 | 2a details | Rate limit per address; JSON-only writes; ASCII emails; 7-day sessions; exact paths; JSON errors | P2-D2b, security review | Shared-address users share a budget; no non-ASCII emails; expired sessions linger until the user's next login |
 | P2-D3 | Real-time | Socket.IO websocket-only, Redis pub/sub (soft) | NFR2, NFR4, AC3, AC6 | Library lock-in; cross-replica updates lost while Redis is down |
@@ -1296,5 +1682,22 @@ Approved by the Software Architect at the end of sub-phase 2d (2026-11-14). Choi
 | P2-S7 | 2b details | Late replay after hung Redis accepted; sweep; dirty tab diverges; 1/s resync; draft liveness; PING watchdog | P2-D3, P2-D3c, review | Late edits after Redis recovers (harmless by R1); no live view while both tabs type |
 | P2-D4 | Monitoring | Prometheus + Alertmanager + Grafana; JSON `/metrics` kept | NFR3 (≈ 2.5 min, visible not delivered), offline tests | No stack traces; monitoring dies with the host; no notification channel |
 | P2-S8 | 2c details | "About 1%"; route templates; read-only Grafana on 127.0.0.1; ReplicaDown without wait; fan-out warning; probes not counted | P2-D4, C10, AC7 | Exactly 1.000% may not alert; nobody is notified; short restarts can alert |
-| P2-D5 | SLA | 99.85% (soft) / 99.75% (strict) vs 99.5% | NFR5, AC9 | Misses B2B and B2G; model, not measurement |
+| P2-D5 | SLA (updated for 2e) | 99.75% (soft) / 99.65% (strict) vs 99.5%, WorkOS included | NFR5, AC9 | Misses B2B and B2G; model, not measurement |
 | P2-S9 | 2d verification | As-built diagram; NFR1 logins alone (p95 58 ms); deploy 44 s one-off; SLA test parses this file; sessions not backed up | NFR1, AC9, P1-NFR5, P2-S6 | No login-under-write-load figure; deploy time not guarded by a test; a restore logs everyone out |
+| P2-E1 | Identity (2e, planned) | WorkOS AuthKit for identity (email/password + Google); our opaque sessions stay | Google sign-in, managed password security, immediate logout revocation (FR1, AC1) | Vendor on the login path; user records at WorkOS; two session layers |
+| P2-E2 | NFR1 redefined (2e) | p95 < 200 ms of our callback time, WorkOS call excluded | Testable from a clean checkout; scrypt cost gone | NFR1 no longer what the user feels |
+| P2-E3 | 2e tests | Fake WorkOS for AC tests; opt-in real-staging test; Google manual | Clean-checkout rule | Fake can drift; Google never tested automatically |
+| P2-E4 | HTTPS (2e) | Go-live requirement; not built in 2e | Session token and login code in plain text otherwise | Plain HTTP stays on localhost until go-live |
+| P2-E5 | SLA with WorkOS (2e, planned) | 99.75% (soft) / 99.65% (strict) vs 99.5% | NFR5 | 21.9 h modelled downtime; B2B further away |
+| P2-E6 | Google credentials (2e) | WorkOS shared staging credentials now; own Google client before go-live | No Google setup needed to build 2e | WorkOS branding on Google's screen during 2e |
+| P2-E7 | User migration (2e) (**superseded by P2-E13**) | Import with converted scrypt hashes; our `users.id` stays the key; rollback flag for one release; staging checks for import and Google linking | Users keep passwords and documents; nobody logged out | Two login paths for one release; linking result still unknown |
+| P2-E8 | WorkOS logout (2e) | Our logout also ends the WorkOS session; WorkOS-side events deferred | Webhook needs public HTTPS (P2-E4) | **Open risk:** up to 7 days of access after a WorkOS-side deletion or revocation |
+| P2-E9 | Contracts (2e) | C11-C14: hosted login redirect, callback, logout returns `logoutUrl`; migration 003 | Hosted login replaces our password endpoints | Login is browser-only |
+| P2-E10 | 2e plan | Target diagram; sub-phases 2e-1 to 2e-4; test plan; AC1 keeps the hash check for the legacy path, adds no-password-for-WorkOS-users and a removal-step check | Unknowns first; no stored hash left unchecked | Four gates; the removal-step test waits for that step |
+| P2-E11 | Import mode (2e) (**superseded by P2-E13**) | Existing users imported as "email not verified" | We never verified emails; blocks password use of a squatted email until the owner signs in with Google | One email code per existing user; open check (c): does the old password survive a Google link? |
+| P2-E12 | Legacy password rule (2e) (**superseded by P2-E13**) | 8 characters kept on the legacy path while the rollback flag exists | One release only; WorkOS policy lives on its hosted pages | Rollback-time users may have weaker passwords |
+| P2-S10 | 2e-2 choices | L1 plain fetch; L2 two login pages by flag; L3 map by WorkOS id, then verified email only; L4 PUBLIC_ORIGIN | No new dependency; no contract change; no takeover by unverified email; Host header cannot redirect the code | WorkOS API changes are ours to follow; an unverified email that already exists cannot log in |
+| P2-S11 | 2e-2 findings | Return path kept; database checked before WorkOS; 3 s WorkOS timeout; error reasons; L3 conflict; metrics; test-stack DNS fix | C13 503 order; no nginx 504; NFR1 excludes WorkOS | One extra query per login; slow WorkOS answers count as failures |
+| P2-E13 | 2e-3 revised | No import; pg_dump backup, then wipe users, sessions, documents (schema kept); WorkOS the only login | No real users | Current data only in the backup; no rollback login; deploy needs a WorkOS environment |
+| P2-S12 | 2e-3 choices | Wipe by one-shot script after a checked dump; migration 004 drops `password_hash`, WorkOS id required, guard; deploy test with fake WorkOS; staging test kept | Never wipe without a backup; no hash can remain; clean-checkout rule | One manual step; a re-created WorkOS account cannot reach its old row |
+| P2-S13 | 2e-4 choices | SLA chosen rows with WorkOS; as-built diagram with external identity; README runbook for WorkOS-side removals; one commit | AC9, HowToWork diagram rule, P2-E8 risk | Manual runbook; one commit for four sub-phases |

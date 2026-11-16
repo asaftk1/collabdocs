@@ -6,30 +6,26 @@
   <title>Sign in - CollabDocs</title>
   <style>
     body { font-family: sans-serif; max-width: 360px; margin: 3rem auto; padding: 0 1rem; }
-    form { display: flex; flex-direction: column; gap: 0.6rem; }
-    input { padding: 0.45rem; }
-    .row { display: flex; gap: 0.5rem; }
-    .row button { flex: 1; padding: 0.45rem; }
-    #message { color: #b00020; min-height: 1.4em; }
+    .actions { display: flex; flex-direction: column; gap: 0.6rem; }
+    .actions a { display: block; padding: 0.55rem; text-align: center; border: 1px solid #666; border-radius: 4px; color: inherit; text-decoration: none; }
+    .actions a:hover { background: #f2f2f2; }
+    #message { color: #b00020; min-height: 1.4em; margin-top: 0.8rem; }
   </style>
 </head>
 <body>
   <h1>CollabDocs</h1>
-  <form id="authForm">
-    <input id="email" type="email" placeholder="Email" autocomplete="username" required>
-    <input id="password" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" required minlength="8">
-    <div class="row">
-      <button type="submit" id="login">Log in</button>
-      <button type="button" id="register">Create account</button>
-    </div>
-    <div id="message" role="alert"></div>
-  </form>
+  <!-- Phase 2e (P2-E1, C12): sign-in and sign-up happen on WorkOS's hosted page; the server sends the
+       browser there and back, then sets our own session cookie. The only login since 2e-3 (P2-E13). -->
+  <div class="actions">
+    <a id="signin" href="/api/auth/login">Sign in or create an account</a>
+    <a id="google" href="/api/auth/login?provider=google">Continue with Google</a>
+  </div>
+  <div id="message" role="alert"></div>
 
   <script>
-    const messageEl = document.getElementById('message');
-
     // Only a same-origin target is accepted as the return path, never another site. The URL parser
     // decides (it also resolves tricks like "/\evil.com" or "/<tab>/evil.com" to another origin).
+    // The server checks it again (safeNext in server.js).
     function nextPath() {
       const next = new URLSearchParams(location.search).get('next');
       if (!next) {
@@ -43,43 +39,35 @@
       }
     }
 
-    async function submit(path) {
-      messageEl.textContent = '';
-      const email = document.getElementById('email').value;
-      const password = document.getElementById('password').value;
-      let res;
-      try {
-        res = await fetch(path, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password })
-        });
-      } catch (err) {
-        messageEl.textContent = 'Could not reach the server.';
-        return;
+    // Reasons the callback can send back (C13). Shown as text only.
+    const messages = {
+      cancelled: 'Sign-in was cancelled.',
+      invalid_state: 'The sign-in expired or was started in another tab. Please try again.',
+      invalid_code: 'The sign-in could not be completed. Please try again.',
+      unavailable: 'The sign-in service cannot be reached right now. Please try again in a moment.',
+      account_conflict: 'This email address already belongs to an account. To open it, click "Continue with Google" and choose this address, ' +
+        'or click "Sign in or create an account", sign in with this email and password, and enter the code WorkOS emails you to confirm the address.',
+      unsupported_email: 'Only email addresses made of plain ASCII characters are supported.'
+    };
+
+    function messageFor(search) {
+      const error = new URLSearchParams(search).get('error');
+      if (!error) {
+        return '';
       }
-      if (res.ok) {
-        location.href = nextPath();
-        return;
-      }
-      let error = 'Request failed (' + res.status + ')';
-      try {
-        error = (await res.json()).error || error;
-      } catch (err) {
-        // keep the generic message
-      }
-      messageEl.textContent = error;
+      return Object.prototype.hasOwnProperty.call(messages, error) ? messages[error] : 'The sign-in failed. Please try again.';
     }
 
-    document.getElementById('authForm').addEventListener('submit', (e) => {
-      e.preventDefault();
-      submit('/api/auth/login');
-    });
-    document.getElementById('register').addEventListener('click', () => {
-      if (document.getElementById('authForm').reportValidity()) {
-        submit('/api/auth/register');
+    const next = nextPath();
+    if (next !== '/') {
+      for (const id of ['signin', 'google']) {
+        const link = document.getElementById(id);
+        const url = new URL(link.getAttribute('href'), location.origin);
+        url.searchParams.set('next', next);
+        link.setAttribute('href', url.pathname + url.search);
       }
-    });
+    }
+    document.getElementById('message').textContent = messageFor(location.search);
   </script>
 </body>
 </html>

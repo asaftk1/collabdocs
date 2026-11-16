@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { client, entry, rawCall } = require('../helpers/http');
+const { client, entry, rawCall, register } = require('../helpers/http');
 const { openEditor, memoryStorage, closeEditors } = require('../helpers/editor');
 const { connected, join, closeAll, sleep } = require('../helpers/realtime');
 
@@ -240,14 +240,11 @@ test('P2-S3: a 409 during the retries goes to the normal conflict banner', async
 });
 
 test('after logout the page\'s socket is closed and the page goes to login (the unsent text stays in the draft)', async () => {
-  const user = await rawCall(entry, 'POST', '/api/auth/register', {
-    body: { email: 'rt-' + Date.now() + '-' + process.pid + '@test.example', password: 'realtime ui password' }
-  });
-  const cookie = /sid=[0-9a-f]{64}/.exec(user.headers.get('set-cookie'))[0];
+  const { cookie } = await register(entry);
   const doc = (await rawCall(entry, 'POST', '/api/docs', { body: { title: 'logout ui' }, cookie })).body;
   const ed = await openJoined(doc.id, { ...app1, cookie });
   ed.type('typed before logout');
-  assert.equal((await rawCall(entry, 'POST', '/api/auth/logout', { cookie, body: {} })).status, 204);
+  assert.ok([200, 204].includes((await rawCall(entry, 'POST', '/api/auth/logout', { cookie, body: {} })).status));
   assert.ok(await ed.waitFor(() => !ed.state().joined), 'the server closed the socket');
   ed.advance(30000); // the page's one reconnect attempt (backoff) runs: "unauthorized"
   assert.ok(await ed.waitFor(() => ed.log.navigations.length === 1), 'went to login');

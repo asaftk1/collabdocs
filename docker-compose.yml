@@ -17,6 +17,13 @@ x-app: &app
     REDIS_URL: redis://redis:6379
     # B2 session sweep interval; 60 s in production, shortened only by the test stack.
     SESSION_SWEEP_MS: ${SESSION_SWEEP_MS:-60000}
+    # Phase 2e (P2-E1, P2-E13): WorkOS AuthKit is the only login. Compose refuses to start without the
+    # two WorkOS values (set them in .env, never in git).
+    WORKOS_API_KEY: ${WORKOS_API_KEY:?set WORKOS_API_KEY in .env}
+    WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?set WORKOS_CLIENT_ID in .env}
+    WORKOS_API_URL: ${WORKOS_API_URL:-https://api.workos.com}
+    # The address users open; WorkOS sends the browser back to <PUBLIC_ORIGIN>/api/auth/callback (L4).
+    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${HTTP_PORT:-3000}}
   # No depends_on redis on purpose: Redis is a soft dependency (P2-D3). The apps start and serve
   # without it and connect in the background.
   depends_on:
@@ -125,6 +132,8 @@ services:
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
     volumes:
       - ./scripts/backup.sh:/scripts/backup.sh:ro
+      # One-shot data wipe with a backup first (P2-E13): docker compose run --rm --no-deps backup sh /scripts/wipe-data.sh --yes
+      - ./scripts/wipe-data.sh:/scripts/wipe-data.sh:ro
       - ${BACKUP_DIR:-./backups}:/backups
     depends_on:
       db:

@@ -88,9 +88,10 @@ test('AC9: the SLA table in P2-D5 recomputes, and its conclusion matches the B2C
 test('AC9 checker: rejects a wrong product, a wrong downtime, a wrong cell, a wrong conclusion and a changed market', () => {
   const markdown = fs.readFileSync(docPath, 'utf8');
   const broken = {
-    product: markdown.replace('| 0.999 × 0.9995 | **99.85%**', '| 0.999 × 0.9995 | **99.95%**'),
-    downtime: markdown.replace('**99.85%** | 13.1 h', '**99.85%** | 10.0 h'),
-    cell: markdown.replace(/(\| \*\*Chosen, Redis strict\*\* \|[^\n]*?\| )met( \|)/, '$1missed$2'),
+    // The chosen rows since 2e (P2-S13 F1): WorkOS + Socket.IO.
+    product: markdown.replace('| 0.999 × 0.9995 × 0.999 | **99.75%**', '| 0.999 × 0.9995 × 0.999 | **99.95%**'),
+    downtime: markdown.replace('**99.75%** | 21.9 h', '**99.75%** | 10.0 h'),
+    cell: markdown.replace(/(\| \*\*Chosen, Redis strict:\*\* [^|]*\|[^\n]*?\| )met( \|)/, '$1missed$2'),
     conclusion: markdown.replace('so **the target is met**', 'so **the target is missed**'),
     market: markdown.replace('- **Choice:** **B2C** (individuals', '- **Choice:** **B2B** (individuals')
   };

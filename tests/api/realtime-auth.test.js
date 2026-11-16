@@ -4,7 +4,7 @@
 // tests/stack/auth.test.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { entry, rawCall, register } = require('../helpers/http');
+const { entry, rawCall, register, login } = require('../helpers/http');
 const { connect, connected, join, record, closeAll, sleep, until } = require('../helpers/realtime');
 
 const urls = (process.env.API_URLS || entry).split(',').filter(Boolean);
@@ -16,7 +16,7 @@ test.after(closeAll);
 test('handshakes without a valid session or from a foreign Origin are rejected with "unauthorized"', async () => {
   const user = await register(entry);
   const loggedOut = await register(entry);
-  assert.equal((await rawCall(entry, 'POST', '/api/auth/logout', { cookie: loggedOut.cookie, body: {} })).status, 204);
+  assert.ok([200, 204].includes((await rawCall(entry, 'POST', '/api/auth/logout', { cookie: loggedOut.cookie, body: {} })).status)); // 200 { logoutUrl } after a WorkOS login (C14)
   const cases = [
     ['no cookie', null, {}],
     ['garbage cookie', 'sid=not-a-token', {}],
@@ -76,15 +76,14 @@ test('edits are relayed only from a socket that joined the room: another user ge
 
 test('logout closes the session\'s open sockets on both replicas; other sessions stay connected', async () => {
   const user = await register(entry);
-  const other = (await rawCall(entry, 'POST', '/api/auth/login', { body: { email: user.email, password: user.password } }));
-  const otherCookie = /sid=[0-9a-f]{64}/.exec(other.headers.get('set-cookie'))[0];
+  const otherCookie = await login(entry, user);
   const onApp1 = await connected(urls[0], user.cookie);
   const onApp2 = await connected(urls[urls.length - 1], user.cookie);
   const otherSession = await connected(entry, otherCookie);
   const reasons = [];
   onApp1.on('disconnect', (r) => reasons.push(r));
   onApp2.on('disconnect', (r) => reasons.push(r));
-  assert.equal((await rawCall(urls[0], 'POST', '/api/auth/logout', { cookie: user.cookie, body: {} })).status, 204);
+  assert.ok([200, 204].includes((await rawCall(urls[0], 'POST', '/api/auth/logout', { cookie: user.cookie, body: {} })).status));
   assert.ok(await until(() => reasons.length === 2), 'both sockets were closed: ' + JSON.stringify(reasons));
   assert.deepEqual(reasons, ['io server disconnect', 'io server disconnect']);
   await sleep(200);

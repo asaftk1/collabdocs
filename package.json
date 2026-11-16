@@ -9,7 +9,8 @@
     "test": "node tests/run.js",
     "test:stack": "node --test --test-concurrency=1 \"tests/stack/*.test.js\"",
     "test:load": "node --test \"tests/load/*.test.js\"",
-    "test:docs": "node --test \"tests/docs/*.test.js\""
+    "test:docs": "node --test \"tests/docs/*.test.js\"",
+    "test:workos": "node --env-file-if-exists=.env --test \"tests/workos/*.test.js\""
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",

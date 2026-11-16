@@ -10,11 +10,25 @@ const projectDir = path.join(__dirname, '..', '..');
 const backupDir = path.join(os.tmpdir(), 'collabdocs-test-backups-' + process.getuid());
 fs.mkdirSync(backupDir, { recursive: true });
 
+// Phase 2e (P2-E3, P2-E13): test stacks sign in through the fake WorkOS (tests/compose.test.yml), never
+// through the real WorkOS and never with real keys. `port` is the stack's HTTP_PORT.
+function workosFakeEnv(port) {
+  return {
+    COMPOSE_FILE: ['docker-compose.yml', 'tests/compose.test.yml'].join(path.delimiter),
+    WORKOS_API_URL: 'http://fake-workos:4000',
+    WORKOS_API_KEY: 'sk_test_fake',
+    WORKOS_CLIENT_ID: 'client_fake',
+    PUBLIC_ORIGIN: 'http://localhost:' + port
+  };
+}
+
 // Isolated test stack by default, so a developer's running stack and its volume are never touched.
+const testPort = process.env.HTTP_PORT || '3180';
 const env = {
   ...process.env,
+  ...workosFakeEnv(testPort),
   COMPOSE_PROJECT_NAME: process.env.COMPOSE_PROJECT_NAME || 'collabdocs-test',
-  HTTP_PORT: process.env.HTTP_PORT || '3180',
+  HTTP_PORT: testPort,
   POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || 'testpw',
   // The test stack sweeps every 2 s instead of 60 s so the B2 sweep test does not wait a minute.
   SESSION_SWEEP_MS: process.env.SESSION_SWEEP_MS || '2000',
@@ -89,4 +103,4 @@ async function status(url, options) {
   }
 }
 
-module.exports = { compose, run, up, freshStack, inspect, sleep, waitFor, status, env, baseUrl, projectDir, backupDir };
+module.exports = { compose, run, up, freshStack, inspect, sleep, waitFor, status, env, baseUrl, projectDir, backupDir, workosFakeEnv };
