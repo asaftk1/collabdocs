@@ -2,13 +2,13 @@ const crypto = require('node:crypto');
 const { ValidationError, NotFoundError, ConflictError, StorageUnavailableError } = require('../../errors');
 const { route } = require('../middleware/error-mapper');
 const { sha256 } = require('../middleware/session');
+const { uuidPattern } = require('../../ids');
 
 // Document routes (C1-C5). Every route sits behind the session check, the JSON-only check and the body
 // parser (mounted on /api/docs by createApp). The ownership rule stays here (P3-B): every call to the
 // DocumentRepository carries `ownerId: req.userId` in its condition, so another user's document is
 // answered exactly like a missing one, 404 (C3), and never 409.
 
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxVersion = 2147483647; // Postgres integer upper bound
 
 function toDoc(doc) {
@@ -108,4 +108,4 @@ function registerDocRoutes(app, { documents, realtime }) {
   }));
 }
 
-module.exports = { registerDocRoutes, uuidPattern };
+module.exports = { registerDocRoutes };

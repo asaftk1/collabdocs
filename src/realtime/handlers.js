@@ -3,7 +3,7 @@
 // The server only relays edits; it never applies them. Persistence stays the REST PUT (version/409).
 const { storageCause } = require('../errors');
 const { readToken, sha256 } = require('../http/middleware/session');
-const { uuidPattern } = require('../http/routes/docs');
+const { uuidPattern } = require('../ids');
 
 const hashPattern = /^[0-9a-f]{64}$/;
 

@@ -6,6 +6,7 @@ const { createApp } = require('../../src/app');
 const { createLog } = require('../../src/log');
 const { createMemoryStorage, createFakeClock } = require('./memory-storage');
 const { createMemoryRealtime } = require('./memory-realtime');
+const { createMemoryIdentity } = require('./memory-identity');
 const { createRealtimeHandlers } = require('../../src/realtime/handlers');
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -26,20 +27,23 @@ function recordingMetrics() {
   };
 }
 
-async function startApp() {
+async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
   const clock = createFakeClock();
   const storage = createMemoryStorage({ clock });
   const lines = [];
   const metrics = recordingMetrics();
   const log = createLog({ instance: 'unit', countError: metrics.countError, write: (l) => lines.push(JSON.parse(l)) });
   const realtime = createMemoryRealtime();
+  const identity = createMemoryIdentity({
+    ...(identityWaitMs === undefined ? {} : { waitMs: identityWaitMs }),
+    ...(identityRealWaitMs === undefined ? {} : { realWaitMs: identityRealWaitMs })
+  });
   const app = createApp({
     config: {
       instance: 'unit',
       staticDir: path.join(__dirname, '..', '..', 'public'),
       secureCookie: false,
-      publicOrigin: 'http://localhost:3000',
-      workos: { apiUrl: 'http://127.0.0.1:9', apiKey: 'sk_test_unit', clientId: 'client_unit' }
+      publicOrigin: 'http://localhost:3000'
     },
     log,
     metrics,
@@ -48,6 +52,7 @@ async function startApp() {
     sessions: storage.sessions,
     users: storage.users,
     realtime,
+    identity,
     clock
   });
   const server = await new Promise((resolve) => {
@@ -91,6 +96,7 @@ async function startApp() {
     metrics,
     realtime,
     realtimeHandlers,
+    identity,
     emitted: realtime.broadcasts,
     disconnected: realtime.disconnectedSessions,
     close: () => new Promise((r) => server.close(r))

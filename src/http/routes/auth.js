@@ -10,21 +10,20 @@ const { readCookie, readToken, sha256 } = require('../middleware/session');
 // code; the code is exchanged server to server; then OUR session is created exactly as before.
 // WorkOS tokens are never used to authorize our requests.
 //
-// Storage goes through the repositories (src/ports/storage.js).
-// TEMPORARY (3a-3c): these handlers still build WorkOS URLs and read WorkOS responses themselves (until 3d,
-// IdentityProvider).
+// Storage goes through the repositories (src/ports/storage.js); the provider through IdentityProvider
+// (src/ports/identity.js). The flow and the rules stay here: the state cookie, the return path, the email
+// rule, mapping users by provider id (L3), creating OUR session, every redirect outcome, the login result
+// and the provider wait time for the NFR1 metric (P2-E2), and the log lines (with the request ID).
 
 const stateCookie = 'wos_state';
 const stateMaxAgeSeconds = 600;
 const statePattern = /^[0-9a-f]{32}$/;
-const providers = { google: 'GoogleOAuth' };
+// The sign-in options we offer, besides the provider's own page (no `provider` parameter).
+const knownProviders = { google: true };
 // ASCII only, so JavaScript's and Postgres's lower() always agree (the users.email CHECK).
 const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
-// Below nginx's 5 s proxy_read_timeout, so a hung or unreachable WorkOS gives the user the login page with
-// "unavailable" instead of an nginx 504 (and nginx does not retry the callback on the other replica).
-const workosTimeoutMs = 3000;
 
-function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metrics, sessions, workos, publicOrigin }) {
+function registerAuthRoutes(app, { storage, users, sessionStore, realtime, identity, sessions, publicOrigin }) {
   const cookieSuffix = sessions.cookieSuffix;
 
   // Only a same-origin return path is accepted (the same rule as the login page's nextPath()).
@@ -37,44 +36,6 @@ function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metri
       return target.origin === publicOrigin ? target.pathname + target.search + target.hash : '/';
     } catch (err) {
       return '/';
-    }
-  }
-
-  // One WorkOS API call with a timeout; its duration is recorded and added to res.locals.workosMs, so the
-  // login histogram can leave it out (P2-E2). Throws on a network error or timeout.
-  async function workosCall(res, call, method, apiPath, body) {
-    const start = process.hrtime.bigint();
-    let outcome = 'error';
-    try {
-      const response = await fetch(workos.apiUrl + apiPath, {
-        method,
-        headers: { Authorization: 'Bearer ' + workos.apiKey, 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(workosTimeoutMs)
-      });
-      let parsed = null;
-      try {
-        parsed = await response.json();
-      } catch (err) {
-        // not JSON; handled by the caller through the status
-      }
-      outcome = String(response.status);
-      return { status: response.status, json: parsed };
-    } finally {
-      const ms = Number(process.hrtime.bigint() - start) / 1e6;
-      res.locals.workosMs = (res.locals.workosMs || 0) + ms;
-      metrics.recordWorkosCall(call, outcome === 'error' ? 'error' : outcome[0] + 'xx', ms / 1000);
-    }
-  }
-
-  // A claim of the access token WorkOS returned to us over TLS, server to server. It authorizes nothing
-  // here: only the WorkOS session id ("sid") is read, to build the logout URL later.
-  function tokenClaim(token, claim) {
-    try {
-      const payload = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString('utf8'));
-      return typeof payload[claim] === 'string' && payload[claim].length <= 200 ? payload[claim] : null;
-    } catch (err) {
-      return null;
     }
   }
 
@@ -97,8 +58,8 @@ function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metri
 
   // C12: GET /api/auth/login[?provider=google][&next=<same-origin path>] -> 302 to WorkOS.
   app.get('/api/auth/login', (req, res, next) => {
-    const provider = req.query.provider === undefined ? 'authkit' : providers[req.query.provider];
-    if (!provider) {
+    const provider = req.query.provider;
+    if (provider !== undefined && !knownProviders[provider]) {
       return next(new ValidationError('Unknown provider'));
     }
     const state = crypto.randomBytes(16).toString('hex');
@@ -107,14 +68,7 @@ function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metri
       'Set-Cookie',
       `${stateCookie}=${state}.${nextPath}; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=${stateMaxAgeSeconds}${cookieSuffix}`
     );
-    const query = new URLSearchParams({
-      response_type: 'code',
-      client_id: workos.clientId,
-      redirect_uri: publicOrigin + '/api/auth/callback',
-      provider,
-      state
-    });
-    res.redirect(302, workos.apiUrl + '/user_management/authorize?' + query);
+    res.redirect(302, identity.authorizationUrl({ provider, state, redirectUri: publicOrigin + '/api/auth/callback' }));
   });
 
   // C13: GET /api/auth/callback?code&state -> our session cookie and 302 to the return path; on a bad
@@ -142,36 +96,30 @@ function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metri
     // The database first: when it is down the answer is 503 (C13, the status order of P2-D2b), and the
     // one-time code is not spent on a login that could not create a session anyway.
     await storage.ping();
-    let exchange;
-    try {
-      exchange = await workosCall(res, 'authenticate', 'POST', '/user_management/authenticate', {
-        client_id: workos.clientId,
-        client_secret: workos.apiKey,
-        grant_type: 'authorization_code',
-        code
-      });
-    } catch (err) {
-      log.error('WorkOS unreachable', err);
+    const exchange = await identity.exchangeCode(code);
+    // P2-E2: the time spent waiting for the provider is left out of the NFR1 login metric.
+    res.locals.workosMs = (res.locals.workosMs || 0) + exchange.durationMs;
+    if (!exchange.ok) {
+      if (exchange.reason === 'invalid_code') {
+        return fail('invalid_code', 'invalid');
+      }
+      if (exchange.cause && exchange.cause.error) {
+        log.error('WorkOS unreachable', exchange.cause.error);
+      } else {
+        log('error', { msg: 'WorkOS answered with an error', status: exchange.cause && exchange.cause.status });
+      }
       return fail('unavailable', 'error');
     }
-    if (exchange.status >= 400 && exchange.status < 500) {
-      return fail('invalid_code', 'invalid');
-    }
-    const user = exchange.json && exchange.json.user;
-    if (exchange.status !== 200 || !user || typeof user.id !== 'string' || typeof user.email !== 'string') {
-      log('error', { msg: 'WorkOS answered with an error', status: exchange.status });
-      return fail('unavailable', 'error');
-    }
-    const email = user.email.trim().toLowerCase();
+    const email = exchange.user.email.trim().toLowerCase();
     if (!emailPattern.test(email) || email.length > 254) {
       return fail('unsupported_email', 'rejected'); // ASCII emails only (P2-S5 A3)
     }
-    const userId = await mapWorkosUser(user.id, email);
+    const userId = await mapWorkosUser(exchange.user.id, email);
     if (!userId) {
       return fail('account_conflict', 'rejected');
     }
     await sessionStore.deleteExpiredForUser(userId);
-    await sessions.startSession(res, userId, tokenClaim(exchange.json.access_token, 'sid'));
+    await sessions.startSession(res, userId, exchange.sessionId);
     res.locals.loginResult = 'success';
     let nextPath = '/';
     try {
@@ -197,8 +145,7 @@ function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metri
     // C14 (P2-E8): the browser goes on to WorkOS's logout URL, which ends the WorkOS session too, so the
     // next "Sign in" asks for credentials again.
     if (workosSessionId) {
-      const query = new URLSearchParams({ session_id: workosSessionId, return_to: publicOrigin + '/login.html' });
-      return res.json({ logoutUrl: workos.apiUrl + '/user_management/sessions/logout?' + query });
+      return res.json({ logoutUrl: identity.logoutUrl(workosSessionId, publicOrigin + '/login.html') });
     }
     res.status(204).end();
   }));

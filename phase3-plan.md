@@ -445,6 +445,23 @@ only by the existing Docker tests. Docker mutation checks in 3c (api `realtime`,
 relaying an edit to the sender too (`io.to` instead of `socket.to`) failed 1 test; a handshake rejection without
 `data.code` failed 2; sending the ack before joining the room failed 6. 3e may add a small adapter-level test.
 
+### Approved in 3d
+- **`exchangeCode` failure `cause` (extension of the approved P3-D2 shape):** `{ ok: false, reason: 'unavailable',
+  cause: { error } | { status }, durationMs }`. The adapter writes no log line; the handler writes Phase 2's two lines
+  (`WorkOS unreachable` with the error, `WorkOS answered with an error` with the status) with the request ID.
+  **To do in 3e:** record it in the P3-D2 documentation as an extension of the approved shape.
+- **`src/ids.js`** holds `uuidPattern` only; `src/http/routes/docs.js` and `src/realtime/handlers.js` import it
+  (the 3c reviewer's nit: the real-time rules no longer depend on an HTTP route file).
+
+### 3d notes for 3e
+- **One extra test-only file beyond the approved list: `tests/unit/workos-adapter.test.js`.** It drives the real
+  WorkOS adapter with an injected `fetch` (no network) and checks, at the source level, that the adapter never
+  logs or touches the request/response. It exists for the mutation check the architect asked for ("the adapter writes
+  to the log or uses `res.locals`"), which no other test could catch, since the behavior stays the same.
+- **Latent oddity kept as it was (not fixed, zero behavior change):** `GET /api/auth/login?provider=toString` (or
+  any other built-in object key) is accepted because the provider lookup uses a plain object; WorkOS then gets a
+  meaningless provider value. Phase 2 behaved the same. A candidate fix for a later phase (input validation, Phase 5).
+
 ### Standing rule for 3b-3e: the api startup-timeout flake
 In the first full 3a run, two api tests (`crud.test.js` "a database failure returns 503 and the app still starts",
 `observability.test.js` "/healthz returns 503 within about a second...") timed out waiting 5 s for a spawned

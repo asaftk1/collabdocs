@@ -12,12 +12,13 @@ const { registerDocRoutes } = require('./http/routes/docs');
 // (server.js) or by a test. App modules never read process.env; configuration arrives in deps.config.
 //
 // deps:
-//   config   { instance, staticDir, secureCookie, publicOrigin, workos: { apiUrl, apiKey, clientId } }
+//   config   { instance, staticDir, secureCookie, publicOrigin }
 //   log      createLog(...) from src/log.js
 //   metrics  recordHttp, recordLogin, recordWorkosCall, countError, render (P3-D2 metrics API)
 //   storage  { ping(), close() } and the three repositories (src/ports/storage.js):
 //   documents, sessions, users
 //   realtime the RealtimeGateway (src/ports/realtime.js): "saved" and the logout disconnect
+//   identity the IdentityProvider (src/ports/identity.js): login, callback, logout URLs
 //   clock    optional { now() } in milliseconds; defaults to Date.now
 //
 // Middleware pipeline (P3-D3), in this order:
@@ -29,7 +30,7 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   6 error mapper
 // Unknown paths keep Express's default 404.
 function createApp(deps) {
-  const { config, log, metrics, storage, documents, sessions: sessionStore, users, realtime } = deps;
+  const { config, log, metrics, storage, documents, sessions: sessionStore, users, realtime, identity } = deps;
   const now = deps.clock ? () => deps.clock.now() : Date.now;
   const startedAt = now();
 
@@ -52,9 +53,8 @@ function createApp(deps) {
     users,
     sessionStore,
     realtime,
-    metrics,
+    identity,
     sessions,
-    workos: config.workos,
     publicOrigin: config.publicOrigin
   });
 

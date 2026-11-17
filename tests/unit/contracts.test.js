@@ -1,5 +1,6 @@
-// AC3 (P3-D4): the shared storage contract on the in-memory implementation, plus its fault switch.
-// The same contract files run against real Postgres in tests/stack/contracts.test.js.
+// AC3 (P3-D4): the shared storage and identity contracts on the in-memory implementations, plus the storage
+// fault switch. The same contract files run against real Postgres and against the real WorkOS adapter with the
+// HTTP fake WorkOS in tests/stack/contracts.test.js.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -8,6 +9,8 @@ const { StorageUnavailableError } = require('../../src/errors');
 const documentsContract = require('../contract/documents.contract');
 const sessionsContract = require('../contract/sessions.contract');
 const usersContract = require('../contract/users.contract');
+const identityContract = require('../contract/identity.contract');
+const { createMemoryIdentity } = require('../fakes/memory-identity');
 
 function make() {
   const clock = createFakeClock();
@@ -17,6 +20,7 @@ function make() {
 documentsContract('memory', make);
 sessionsContract('memory', make);
 usersContract('memory', make);
+identityContract('memory', async () => ({ identity: createMemoryIdentity() }));
 
 test('memory: the fake clock drives expiry', async () => {
   const { storage, tick } = make();
