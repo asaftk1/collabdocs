@@ -1,5 +1,7 @@
 # Phase 3 plan (APPROVED 2026-11-17: decisions in `architecture-decisions.md`; diagram, test plan and sub-phases below)
 
+**Status: DONE (3a-3e, 2026-11-17).** The as-built diagram is at the top of `architecture-decisions.md`; how each decision was built is in its **As built** note there; the approvals and notes of section 6 below are recorded as P3-S1 (3a), P3-S2 (3b), P3-S3 (3c) and P3-S4 (3d) and in the As built notes of P3-A, P3-B, P3-C, P3-D2, P3-D3, P3-D4 and P3-D6; the 3e to-do items 1-5 of section 6 are done (P3-C, P3-D3, P3-A, P3-B As built notes; `tests/unit/public-collision.test.js`). Summary: `phase3-summary.md`; history: `phase3-handoff.md`. Sections 0-2 below are the planning record and were not updated afterwards (for example section 0 still shows the DRAFT stage); `architecture-decisions.md` is the source of truth.
+
 Phase 3 = the abstraction layer: same external behavior, better internal structure.
 Inputs: the Phase 3 worksheet, `phase2-summary.md`, `architecture-decisions.md`, `server.js` at `296990d`.
 Approved decisions are recorded only in `architecture-decisions.md`; this file is the working plan (like `phase2-plan.md`).
