@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { UnauthenticatedError, StorageUnavailableError } = require('../../errors');
+const { UnauthenticatedError, toStorageError } = require('../../errors');
 
 // Sessions (P2-D2, P2-D2b): a random 32-byte token in an HttpOnly cookie; only its SHA-256 hash is stored.
 // No passwords are stored here: WorkOS proves identity (P2-E13).
@@ -28,18 +28,14 @@ function readToken(req) {
   return value !== null && tokenPattern.test(value) ? value : null;
 }
 
-// TEMPORARY (3a): the session queries still use the raw pg pool; they move behind SessionRepository in 3b.
-function createSessions({ pool, secureCookie }) {
+// sessions: the SessionRepository (src/ports/storage.js).
+function createSessions({ sessions, secureCookie }) {
   const cookieSuffix = secureCookie ? '; Secure' : '';
 
   // workosSessionId: the WorkOS session behind this one, for the logout URL (C14).
   async function startSession(res, userId, workosSessionId = null) {
     const token = crypto.randomBytes(32).toString('hex');
-    await pool.query(
-      'INSERT INTO sessions (token_hash, user_id, expires_at, workos_session_id) ' +
-        'VALUES ($1, $2, now() + make_interval(secs => $3), $4)',
-      [sha256(token), userId, sessionMaxAgeSeconds, workosSessionId]
-    );
+    await sessions.create({ tokenHash: sha256(token), userId, maxAgeSeconds: sessionMaxAgeSeconds, workosSessionId });
     res.append('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds}${cookieSuffix}`);
   }
 
@@ -54,18 +50,16 @@ function createSessions({ pool, secureCookie }) {
     if (!token) {
       return next(new UnauthenticatedError());
     }
-    // Inside a promise, so even a synchronous throw of the driver becomes a 503, as in Phase 2.
-    Promise.resolve().then(() =>
-      pool.query('SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()', [sha256(token)])
-    ).then(
-      ({ rows }) => {
-        if (rows.length === 0) {
+    // Inside a promise, so even a synchronous throw becomes a 503, as in Phase 2.
+    Promise.resolve().then(() => sessions.findLive(sha256(token))).then(
+      (session) => {
+        if (!session) {
           return next(new UnauthenticatedError());
         }
-        req.userId = rows[0].user_id;
+        req.userId = session.userId;
         next();
       },
-      (err) => next(new StorageUnavailableError(err))
+      (err) => next(toStorageError(err))
     );
   }
 

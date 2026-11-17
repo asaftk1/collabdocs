@@ -1,17 +1,19 @@
 // Composition root (P3-D5): reads the configuration once, checks it, builds the dependencies, calls
 // createApp(deps), attaches real-time, listens, and owns the shutdown order.
 //
-// TEMPORARY (3a): pg, Socket.IO, Redis and prom-client are still used here directly. They move into
-// src/adapters/ in 3b (storage), 3c (real-time, Redis fan-out) and 3d (metrics, identity provider).
+// Storage is built by src/adapters/postgres.js (3b).
+// TEMPORARY (3a-3b): Socket.IO, Redis and prom-client are still used here directly. They move into
+// src/adapters/ in 3c (real-time, Redis fan-out) and 3d (metrics, identity provider).
 const http = require('http');
 const path = require('path');
-const { Pool } = require('pg');
 const { Server } = require('socket.io');
 const { createAdapter } = require('@socket.io/redis-adapter');
 const { createClient } = require('redis');
 const promClient = require('prom-client');
 const { createApp } = require('./src/app');
 const { createLog } = require('./src/log');
+const { createPostgresStorage } = require('./src/adapters/postgres');
+const { storageCause } = require('./src/errors');
 const { readToken, sha256 } = require('./src/http/middleware/session');
 const { uuidPattern } = require('./src/http/routes/docs');
 
@@ -151,17 +153,23 @@ function createMetrics() {
 const metrics = createMetrics();
 const log = createLog({ instance: config.instance, countError: (kind) => metrics.countError(kind) });
 
-// TEMPORARY (3a; moves to src/adapters/postgres.js in 3b).
-const pool = new Pool({
+const storage = createPostgresStorage({
   connectionString: config.databaseUrl,
-  max: 10,
-  connectionTimeoutMillis: 2000
+  onIdleError: (err) => log.error('idle database client error', err, 'storage')
 });
-pool.on('error', (err) => log.error('idle database client error', err, 'storage'));
 
 // ----- 4. createApp(deps) -----
 let io = null;
-const app = createApp({ config, log, metrics, pool, io: () => io });
+const app = createApp({
+  config,
+  log,
+  metrics,
+  storage,
+  documents: storage.documents,
+  sessions: storage.sessions,
+  users: storage.users,
+  io: () => io
+});
 
 // ----- 5. Real-time, attached to the HTTP server -----
 // TEMPORARY (3a; moves to src/adapters/socketio.js and src/realtime/handlers.js in 3c).
@@ -198,17 +206,17 @@ io.use(async (socket, next) => {
     return next(rejection('unauthorized'));
   }
   const tokenHash = sha256(token);
-  let rows;
+  let session;
   try {
-    ({ rows } = await pool.query('SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()', [tokenHash]));
+    session = await storage.sessions.findLive(tokenHash);
   } catch (err) {
-    log.error('storage error', err, 'storage');
+    log.error('storage error', storageCause(err), 'storage');
     return next(rejection('unavailable'));
   }
-  if (rows.length === 0) {
+  if (!session) {
     return next(rejection('unauthorized'));
   }
-  socket.data.userId = rows[0].user_id;
+  socket.data.userId = session.userId;
   socket.data.tokenHash = tokenHash;
   next();
 });
@@ -218,6 +226,7 @@ io.on('connection', (socket) => {
 
   // join { docId } -> ack { ok: true } | { error: "not_found" } | { error: "unavailable" }.
   // Ownership and the session are checked again here (AC4): another user's document is "not_found".
+  // Two repository calls (P3-B): the session is still live, then the document with the owner condition.
   socket.on('join', async (msg, ack) => {
     if (typeof ack !== 'function') {
       return;
@@ -227,16 +236,16 @@ io.on('connection', (socket) => {
       return ack({ error: 'not_found' });
     }
     try {
-      const { rows } = await pool.query(
-        'SELECT 1 FROM documents d JOIN sessions s ON s.user_id = d.owner_id ' +
-          'WHERE d.id = $1 AND s.token_hash = $2 AND s.expires_at > now()',
-        [docId, socket.data.tokenHash]
-      );
-      if (rows.length === 0) {
+      const session = await storage.sessions.findLive(socket.data.tokenHash);
+      if (!session) {
+        return ack({ error: 'not_found' });
+      }
+      const doc = await storage.documents.findOne({ id: docId, ownerId: session.userId });
+      if (!doc) {
         return ack({ error: 'not_found' });
       }
     } catch (err) {
-      log.error('storage error', err, 'storage');
+      log.error('storage error', storageCause(err), 'storage');
       return ack({ error: 'unavailable' });
     }
     socket.join('doc:' + docId);
@@ -269,14 +278,13 @@ async function sweepSessions() {
     return;
   }
   const hashes = [...new Set(sockets.map((s) => s.data.tokenHash))];
-  let rows;
+  let live;
   try {
-    ({ rows } = await pool.query('SELECT token_hash FROM sessions WHERE token_hash = ANY($1) AND expires_at > now()', [hashes]));
+    live = await storage.sessions.liveTokenHashes(hashes);
   } catch (err) {
-    log.error('session sweep skipped', err, 'storage');
+    log.error('session sweep skipped', storageCause(err), 'storage');
     return;
   }
-  const live = new Set(rows.map((r) => r.token_hash));
   let closed = 0;
   for (const socket of sockets) {
     if (!live.has(socket.data.tokenHash)) {
@@ -376,6 +384,6 @@ server.listen(config.port, () => {
 process.on('SIGTERM', () => {
   log('info', { msg: 'shutting down' });
   io.close(() => {
-    pool.end().then(() => process.exit(0), () => process.exit(1));
+    storage.close().then(() => process.exit(0), () => process.exit(1));
   });
 });

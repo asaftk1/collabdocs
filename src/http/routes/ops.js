@@ -4,13 +4,13 @@
 // Health: 200 only if the database answers SELECT 1 within the timeout, otherwise 503 (D5, FR4).
 const healthTimeoutMs = 1000;
 
-// TEMPORARY (3a): /healthz still uses the raw pg pool; it moves behind the storage ping() in 3b.
-function registerOpsRoutes(app, { pool, metrics, stats, instance, startedAt, now }) {
+// storage: the Storage object (src/ports/storage.js); /healthz uses its ping().
+function registerOpsRoutes(app, { storage, metrics, stats, instance, startedAt, now }) {
   app.get('/healthz', async (req, res) => {
     let timer;
     try {
       await Promise.race([
-        pool.query('SELECT 1'),
+        storage.ping(),
         new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error('health check timed out')), healthTimeoutMs);
         })

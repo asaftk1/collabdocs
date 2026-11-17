@@ -1,90 +1,18 @@
 // Phase 3 AC2 (P3-C, P3-D3): request ID, structured logging and error mapping are handled once in the
 // middleware pipeline. Runs with no infrastructure (NFR1): createApp(deps) on 127.0.0.1 inside this
-// process, with a hand-written pool stub (the in-memory repositories arrive in 3b) and a recording
-// metrics stub. Nothing outside the test process is reached.
+// process, with the in-memory storage (tests/fakes/) and a recording metrics stub. Nothing outside the
+// test process is reached.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const express = require('express');
-const { createApp } = require('../../src/app');
 const { createLog } = require('../../src/log');
 const { errorMapper, route } = require('../../src/http/middleware/error-mapper');
 const errors = require('../../src/errors');
+const { startApp } = require('../fakes/test-app');
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const session = 'sid=' + 'a'.repeat(64);
-const docId = '11111111-2222-4333-8444-555555555555';
+const unknownSession = 'sid=' + 'a'.repeat(64);
 const accessKeys = ['durationMs', 'instance', 'level', 'method', 'path', 'status', 'ts'];
-
-function recordingMetrics() {
-  const calls = [];
-  const rec = (name) => (...args) => calls.push([name, ...args]);
-  return {
-    calls,
-    errorKinds: () => calls.filter((c) => c[0] === 'countError').map((c) => c[1]),
-    recordHttp: rec('recordHttp'),
-    recordLogin: rec('recordLogin'),
-    recordWorkosCall: rec('recordWorkosCall'),
-    countError: rec('countError'),
-    countPubsubError: rec('countPubsubError'),
-    connectionSource: rec('connectionSource'),
-    render: async () => ({ contentType: 'text/plain', body: '' })
-  };
-}
-
-// pool.query is answered by `answer(sql, params)`; a throw becomes a rejected query (storage down).
-function stubPool(answer) {
-  return {
-    async query(sql, params) {
-      return answer(sql, params);
-    }
-  };
-}
-
-// A live session for the cookie above, and everything else from `rest`.
-function withSession(rest = () => ({ rows: [] })) {
-  return (sql, params) =>
-    sql.includes('FROM sessions WHERE token_hash') ? { rows: [{ user_id: 'u1' }] } : rest(sql, params);
-}
-
-async function startApp(answer = withSession()) {
-  const lines = [];
-  const metrics = recordingMetrics();
-  const log = createLog({ instance: 'unit', countError: metrics.countError, write: (l) => lines.push(JSON.parse(l)) });
-  const emitted = [];
-  const io = () => ({ to: () => ({ emit: (...a) => emitted.push(a) }), in: () => ({ disconnectSockets() {} }) });
-  const app = createApp({
-    config: {
-      instance: 'unit',
-      staticDir: path.join(__dirname, '..', '..', 'public'),
-      secureCookie: false,
-      publicOrigin: 'http://localhost:3000',
-      workos: { apiUrl: 'http://127.0.0.1:9', apiKey: 'sk_test_unit', clientId: 'client_unit' }
-    },
-    log,
-    metrics,
-    pool: stubPool(answer),
-    io
-  });
-  const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const base = 'http://127.0.0.1:' + server.address().port;
-  // The access line is written on 'finish'; give it a tick before reading the log.
-  const call = async (method, urlPath, { headers = {}, body } = {}) => {
-    const res = await fetch(base + urlPath, { method, headers, body, redirect: 'manual' });
-    const text = await res.text();
-    await new Promise((r) => setImmediate(r));
-    let json = null;
-    try {
-      json = JSON.parse(text);
-    } catch (err) {
-      // not JSON
-    }
-    return { status: res.status, headers: res.headers, text, json };
-  };
-  return { call, lines, metrics, emitted, close: () => new Promise((r) => server.close(r)) };
-}
 
 test('a request ID is generated, returned in X-Request-Id (C15), and the access line keeps its seven keys', async () => {
   const app = await startApp();
@@ -122,7 +50,7 @@ test('a valid inbound X-Request-Id is reused; a malformed one is replaced', asyn
 });
 
 test('the header is set on every kind of answer: 401, 404 (Express default), static, redirect', async () => {
-  const app = await startApp(() => ({ rows: [] }));
+  const app = await startApp();
   try {
     for (const [method, p] of [['GET', '/api/docs'], ['GET', '/nope'], ['GET', '/login.html'], ['GET', '/api/auth/login']]) {
       const res = await app.call(method, p);
@@ -134,18 +62,18 @@ test('the header is set on every kind of answer: 401, 404 (Express default), sta
 });
 
 test('the same request ID appears on the error line of that request, not on its access line', async () => {
-  const app = await startApp(() => {
-    throw new Error('connection refused');
-  });
+  const app = await startApp();
+  const user = await app.login();
+  app.storage.down = true;
   try {
-    const res = await app.call('GET', '/api/docs', { headers: { cookie: session } });
+    const res = await app.call('GET', '/api/docs', { headers: { cookie: user.cookie } });
     assert.equal(res.status, 503);
     assert.deepEqual(res.json, { error: 'Storage unavailable' });
     const id = res.headers.get('x-request-id');
     const errorLine = app.lines.find((l) => l.msg === 'storage error');
     assert.ok(errorLine, 'the storage failure is logged');
     assert.equal(errorLine.requestId, id);
-    assert.equal(errorLine.error, 'connection refused', 'the driver error is the logged cause');
+    assert.equal(errorLine.error, 'storage is down (fault switch)', 'the storage error itself is the logged cause');
     assert.deepEqual(Object.keys(errorLine).slice(0, 3), ['ts', 'level', 'instance']);
     const access = app.lines.find((l) => l.method);
     assert.deepEqual(Object.keys(access).sort(), accessKeys);
@@ -207,31 +135,20 @@ test('each error type maps to its exact Phase 2 status and body', async () => {
 });
 
 test('through the pipeline: status order 401 -> 503 -> 401 -> 415 -> 400, body parser 400/413, Express 404', async () => {
-  let sessionsDown = false;
-  let sessionLive = true;
-  const app = await startApp((sql) => {
-    if (sql.includes('FROM sessions WHERE token_hash')) {
-      if (sessionsDown) throw new Error('db down');
-      return { rows: sessionLive ? [{ user_id: 'u1' }] : [] };
-    }
-    return { rows: [] };
-  });
-  const auth = { cookie: session };
+  const app = await startApp();
+  const auth = { cookie: (await app.login()).cookie };
   const json = { ...auth, 'Content-Type': 'application/json' };
   try {
     // 1. no cookie: 401 before anything else, even with a bad id, a wrong content type and a bad body
     let res = await app.call('PUT', '/api/docs/not-a-uuid', { headers: { 'Content-Type': 'text/plain' }, body: '{' });
     assert.deepEqual([res.status, res.json], [401, { error: 'Authentication required' }]);
     // 2. the session lookup fails: 503
-    sessionsDown = true;
+    app.storage.failNext();
     res = await app.call('PUT', '/api/docs/not-a-uuid', { headers: { ...auth, 'Content-Type': 'text/plain' }, body: '{' });
     assert.deepEqual([res.status, res.json], [503, { error: 'Storage unavailable' }]);
-    sessionsDown = false;
     // 3. no valid session: 401
-    sessionLive = false;
-    res = await app.call('PUT', '/api/docs/not-a-uuid', { headers: { ...auth, 'Content-Type': 'text/plain' }, body: '{' });
+    res = await app.call('PUT', '/api/docs/not-a-uuid', { headers: { cookie: unknownSession, 'Content-Type': 'text/plain' }, body: '{' });
     assert.deepEqual([res.status, res.json], [401, { error: 'Authentication required' }]);
-    sessionLive = true;
     // 4. then JSON-only: 415
     res = await app.call('PUT', '/api/docs/not-a-uuid', { headers: { ...auth, 'Content-Type': 'text/plain' }, body: '{' });
     assert.deepEqual([res.status, res.json], [415, { error: 'Content-Type must be application/json' }]);
@@ -257,22 +174,19 @@ test('through the pipeline: status order 401 -> 503 -> 401 -> 415 -> 400, body p
   }
 });
 
-test('PUT: "not updated" is told apart by a second read: 404 when missing or foreign, 409 with the version', async () => {
-  let current = [];
-  const app = await startApp(withSession((sql) => {
-    if (sql.startsWith('UPDATE documents')) return { rows: [] };
-    if (sql.startsWith('SELECT version FROM documents')) return { rows: current };
-    return { rows: [] };
-  }));
-  const headers = { cookie: session, 'Content-Type': 'application/json' };
-  const body = JSON.stringify({ content: 'x', version: 1 });
+test('PUT: "not updated" is told apart by a second read: 404 when missing, 409 with the stored version', async () => {
+  const app = await startApp();
+  const user = await app.login();
+  const headers = { cookie: user.cookie, 'Content-Type': 'application/json' };
   try {
-    let res = await app.call('PUT', '/api/docs/' + docId, { headers, body });
+    const missing = '11111111-2222-4333-8444-555555555555';
+    let res = await app.call('PUT', '/api/docs/' + missing, { headers, body: JSON.stringify({ content: 'x', version: 1 }) });
     assert.deepEqual([res.status, res.json], [404, { error: 'Document not found' }]);
-    current = [{ version: 4 }];
-    res = await app.call('PUT', '/api/docs/' + docId, { headers, body });
-    assert.deepEqual([res.status, res.json], [409, { error: 'Version conflict', currentVersion: 4 }]);
-    assert.deepEqual(app.emitted, [], 'no "saved" without a write');
+    const doc = (await app.call('POST', '/api/docs', { headers, body: JSON.stringify({ title: 't' }) })).json;
+    assert.equal((await app.call('PUT', '/api/docs/' + doc.id, { headers, body: JSON.stringify({ content: 'a', version: 1 }) })).status, 200);
+    res = await app.call('PUT', '/api/docs/' + doc.id, { headers, body: JSON.stringify({ content: 'b', version: 1 }) });
+    assert.deepEqual([res.status, res.json], [409, { error: 'Version conflict', currentVersion: 2 }]);
+    assert.equal(app.emitted.length, 1, '"saved" only after the one real write');
   } finally {
     await app.close();
   }

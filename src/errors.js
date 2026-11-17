@@ -45,7 +45,19 @@ class StorageUnavailableError extends AppError {
   }
 }
 
+// Any rejection seen where storage was called, as a StorageUnavailableError (never wrapped twice).
+function toStorageError(err) {
+  return err instanceof StorageUnavailableError ? err : new StorageUnavailableError(err);
+}
+
+// What a log line shows for a storage failure: the original (driver) error, as Phase 2 logged it.
+function storageCause(err) {
+  return err instanceof StorageUnavailableError ? err.cause : err;
+}
+
 module.exports = {
+  toStorageError,
+  storageCause,
   AppError,
   ValidationError,
   UnauthenticatedError,

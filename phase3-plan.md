@@ -398,6 +398,27 @@ below to 3e, plus one standing rule for 3b-3e.
    so a new untracked file in the guarded folders is not detected; the existing clean-checkout test does not run
    `test:unit` (it is a prior test and cannot change).
 
+4. **Document the change to the AC4 guard (approved in 3b, option a).** The guard now runs
+   `git diff --no-renames --diff-filter=DMRT 296990d -- <guarded paths>`: it reports a prior file that was
+   deleted, modified, renamed or changed type, and ignores files added since `296990d`, so new Phase 3 tests may
+   live in the guarded folders (`tests/stack/contracts.test.js`, later `tests/stack/request-id.test.js`). Mutation
+   checks in 3b: editing, deleting and renaming a prior test (also a staged `git mv`) and editing a prior helper each
+   made it fail; an added file passed.
+
+5. **Document the PUT-at-the-limit case as another example of the P3-B tradeoff** (version knowledge moves to the
+   handlers). Because the handler passes `version: v + 1`, `PUT` with `version: 2147483647` sent 2147483648, which
+   Postgres rejects even when no row matches: the answer became 503 where Phase 2 answered 404 (missing or someone
+   else's) or 409 (stored version differs). Found by a 3b unit test and the reviewer, confirmed by the Postgres
+   contract run. Fixed in 3b (option a): at the limit the PUT handler skips the write and only does the
+   owner-conditioned read (null → 404, different version → 409, equal → 503 `integer out of range`, as in Phase 2),
+   covered by a unit test with two mutation checks.
+
+### Approved in 3b
+- **PUT at version 2147483647, option (a):** Phase 2 answers restored exactly (item 5 above).
+- **`tests/fakes/test-app.js`:** a shared test-only helper beyond the approved file list, approved.
+- **AC4 guard, option (a):** check only the prior files (`--diff-filter=DMRT`), added files allowed (item 4 above).
+- **An empty condition throws** a programming error (ends as 503, never 400), like an unknown field (P3-B).
+
 ### Standing rule for 3b-3e: the api startup-timeout flake
 In the first full 3a run, two api tests (`crud.test.js` "a database failure returns 503 and the app still starts",
 `observability.test.js` "/healthz returns 503 within about a second...") timed out waiting 5 s for a spawned

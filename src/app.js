@@ -15,7 +15,8 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   config   { instance, staticDir, secureCookie, publicOrigin, workos: { apiUrl, apiKey, clientId } }
 //   log      createLog(...) from src/log.js
 //   metrics  recordHttp, recordLogin, recordWorkosCall, countError, render (P3-D2 metrics API)
-//   pool     TEMPORARY (3a): the raw pg pool, until the repositories of 3b
+//   storage  { ping(), close() } and the three repositories (src/ports/storage.js):
+//   documents, sessions, users
 //   io       TEMPORARY (3a): a function returning the Socket.IO server, until the RealtimeGateway of 3c
 //   clock    optional { now() } in milliseconds; defaults to Date.now
 //
@@ -28,7 +29,7 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   6 error mapper
 // Unknown paths keep Express's default 404.
 function createApp(deps) {
-  const { config, log, metrics, pool, io } = deps;
+  const { config, log, metrics, storage, documents, sessions: sessionStore, users, io } = deps;
   const now = deps.clock ? () => deps.clock.now() : Date.now;
   const startedAt = now();
 
@@ -39,15 +40,17 @@ function createApp(deps) {
   app.set('strict routing', true);
 
   const stats = createRequestStats();
-  const sessions = createSessions({ pool, secureCookie: config.secureCookie });
+  const sessions = createSessions({ sessions: sessionStore, secureCookie: config.secureCookie });
 
   app.use(requestContext({ log }));
   app.use(accessLog({ log, metrics, stats }));
   app.use(express.static(config.staticDir));
 
-  registerOpsRoutes(app, { pool, metrics, stats, instance: config.instance, startedAt, now });
+  registerOpsRoutes(app, { storage, metrics, stats, instance: config.instance, startedAt, now });
   registerAuthRoutes(app, {
-    pool,
+    storage,
+    users,
+    sessionStore,
     io,
     metrics,
     sessions,
@@ -58,7 +61,7 @@ function createApp(deps) {
   // Every document route needs a session, checked before any validation (C1). JSON bodies are parsed
   // after the session check, so a bad body never answers before the 401 of the status order.
   app.use('/api/docs', sessions.requireUser, requireJson, express.json());
-  registerDocRoutes(app, { pool, io });
+  registerDocRoutes(app, { documents, io });
 
   app.use(errorMapper({ log }));
   return app;

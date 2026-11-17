@@ -10,8 +10,9 @@ const { readCookie, readToken, sha256 } = require('../middleware/session');
 // code; the code is exchanged server to server; then OUR session is created exactly as before.
 // WorkOS tokens are never used to authorize our requests.
 //
-// TEMPORARY (3a): these handlers still use the raw pg pool (until 3b), the raw Socket.IO server (until 3c)
-// and build WorkOS URLs and read WorkOS responses themselves (until 3d, IdentityProvider).
+// Storage goes through the repositories (src/ports/storage.js).
+// TEMPORARY (3a-3b): these handlers still use the raw Socket.IO server (until 3c) and build WorkOS URLs and
+// read WorkOS responses themselves (until 3d, IdentityProvider).
 
 const stateCookie = 'wos_state';
 const stateMaxAgeSeconds = 600;
@@ -23,7 +24,7 @@ const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0
 // "unavailable" instead of an nginx 504 (and nginx does not retry the callback on the other replica).
 const workosTimeoutMs = 3000;
 
-function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOrigin }) {
+function registerAuthRoutes(app, { storage, users, sessionStore, io, metrics, sessions, workos, publicOrigin }) {
   const cookieSuffix = sessions.cookieSuffix;
 
   // Only a same-origin return path is accepted (the same rule as the login page's nextPath()).
@@ -81,20 +82,17 @@ function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOr
   // is never used to attach an account. Returns null when the email already belongs to another WorkOS
   // user (account_conflict; users.email is unique).
   async function mapWorkosUser(workosUserId, email) {
-    const byId = await pool.query('SELECT id FROM users WHERE workos_user_id = $1', [workosUserId]);
-    if (byId.rows.length) {
-      return byId.rows[0].id;
+    const byId = await users.findByWorkosId(workosUserId);
+    if (byId) {
+      return byId.id;
     }
-    const created = await pool.query(
-      'INSERT INTO users (id, email, workos_user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id',
-      [crypto.randomUUID(), email, workosUserId]
-    );
-    if (created.rows.length) {
-      return created.rows[0].id;
+    const created = await users.createIfAbsent({ id: crypto.randomUUID(), email, workosUserId });
+    if (created) {
+      return created;
     }
     // A concurrent first login of the same WorkOS user may have created the row a moment ago.
-    const again = await pool.query('SELECT id FROM users WHERE workos_user_id = $1', [workosUserId]);
-    return again.rows.length ? again.rows[0].id : null;
+    const again = await users.findByWorkosId(workosUserId);
+    return again ? again.id : null;
   }
 
   // C12: GET /api/auth/login[?provider=google][&next=<same-origin path>] -> 302 to WorkOS.
@@ -143,7 +141,7 @@ function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOr
     }
     // The database first: when it is down the answer is 503 (C13, the status order of P2-D2b), and the
     // one-time code is not spent on a login that could not create a session anyway.
-    await pool.query('SELECT 1');
+    await storage.ping();
     let exchange;
     try {
       exchange = await workosCall(res, 'authenticate', 'POST', '/user_management/authenticate', {
@@ -172,7 +170,7 @@ function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOr
     if (!userId) {
       return fail('account_conflict', 'rejected');
     }
-    await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= now()', [userId]);
+    await sessionStore.deleteExpiredForUser(userId);
     await sessions.startSession(res, userId, tokenClaim(exchange.json.access_token, 'sid'));
     res.locals.loginResult = 'success';
     let nextPath = '/';
@@ -193,8 +191,8 @@ function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOr
     if (token) {
       // C7: the session's real-time sockets are closed on every replica (through Redis when it is up).
       io().in('session:' + sha256(token)).disconnectSockets(true);
-      const { rows } = await pool.query('DELETE FROM sessions WHERE token_hash = $1 RETURNING workos_session_id', [sha256(token)]);
-      workosSessionId = rows.length ? rows[0].workos_session_id : null;
+      const deleted = await sessionStore.deleteByTokenHash(sha256(token));
+      workosSessionId = deleted ? deleted.workosSessionId : null;
     }
     // C14 (P2-E8): the browser goes on to WorkOS's logout URL, which ends the WorkOS session too, so the
     // next "Sign in" asks for credentials again.
@@ -206,11 +204,11 @@ function registerAuthRoutes(app, { pool, io, metrics, sessions, workos, publicOr
   }));
 
   app.get('/api/auth/me', sessions.requireUser, route(async (req, res) => {
-    const { rows } = await pool.query('SELECT id, email FROM users WHERE id = $1', [req.userId]);
-    if (rows.length === 0) {
+    const user = await users.findById(req.userId);
+    if (!user) {
       throw new UnauthenticatedError();
     }
-    res.json({ id: rows[0].id, email: rows[0].email });
+    res.json({ id: user.id, email: user.email });
   }));
 }
 
