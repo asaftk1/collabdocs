@@ -373,3 +373,35 @@ subagent check the diff against the behavior-preservation checklist without seei
 Order rationale: 3a first because every later step plugs into the factory and the pipeline; storage before real-time
 because the real-time handlers need the session and document repositories; identity and metrics last because they are
 the smallest and depend on the pipeline's metric hook.
+
+---
+
+## 6. Added during 3a (approved by the architect on 2026-11-17)
+
+Sub-phase 3a is committed (`b9f0f7f`). The architect approved two choices in the 3a report and added the items
+below to 3e, plus one standing rule for 3b-3e.
+
+### Approved in the 3a report
+- **Inbound request ID pattern (C15 detail):** an inbound `X-Request-Id` is reused only if it matches
+  `^[A-Za-z0-9._-]{1,128}$`; anything else, including a repeated header, gets a new UUID.
+- **Static files before the ops routes:** the approved P3-D3 order is kept (step 3 static, step 5 routes), so
+  `express.static` now runs before `/healthz`, `/metrics` and `/metrics/prometheus` (in Phase 2 it ran after them).
+
+### To do in 3e
+1. **Document that the inbound request ID is not trustworthy.** nginx passes the client's `X-Request-Id` through, so
+   any client can choose it. The pattern prevents log injection, not a client faking a correlation ID.
+2. **Add a `public/` collision test** (unit tier): it fails if `public/` ever contains a file or folder that collides
+   with `/healthz`, `/metrics` or `/metrics/prometheus` (static files would answer before the route). Record the
+   risk in the 3e documentation.
+3. **Document the AC4 guard's limits** (`tests/unit/prior-tests-unchanged.test.js`): it needs git with commit
+   `296990d` in its history (a tarball or shallow clone fails with a clear message); it compares tracked files only,
+   so a new untracked file in the guarded folders is not detected; the existing clean-checkout test does not run
+   `test:unit` (it is a prior test and cannot change).
+
+### Standing rule for 3b-3e: the api startup-timeout flake
+In the first full 3a run, two api tests (`crud.test.js` "a database failure returns 503 and the app still starts",
+`observability.test.js` "/healthz returns 503 within about a second...") timed out waiting 5 s for a spawned
+`server.js` to print its startup line, and the client test `ui-realtime.test.js` "review 2" failed. They did not
+reproduce: the api group passed 89/89 twice on a fresh stack and the second full run passed every group; startup
+measured about 230 ms for both the new and the Phase 2 `server.js`. **If this flake appears again in 3b-3e, tell the
+architect at once and investigate before continuing.**
