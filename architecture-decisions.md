@@ -1701,3 +1701,454 @@ Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-pl
 | P2-E13 | 2e-3 revised | No import; pg_dump backup, then wipe users, sessions, documents (schema kept); WorkOS the only login | No real users | Current data only in the backup; no rollback login; deploy needs a WorkOS environment |
 | P2-S12 | 2e-3 choices | Wipe by one-shot script after a checked dump; migration 004 drops `password_hash`, WorkOS id required, guard; deploy test with fake WorkOS; staging test kept | Never wipe without a backup; no hash can remain; clean-checkout rule | One manual step; a re-created WorkOS account cannot reach its old row |
 | P2-S13 | 2e-4 choices | SLA chosen rows with WorkOS; as-built diagram with external identity; README runbook for WorkOS-side removals; one commit | AC9, HowToWork diagram rule, P2-E8 risk | Manual runbook; one commit for four sub-phases |
+
+---
+
+# Phase 3: Abstraction layer (interfaces over off-the-shelf libraries, cross-cutting middleware)
+
+**Status: PLAN complete and approved (2026-11-17); implementation (3a) not started.** Working plan and option analysis: `phase3-plan.md` (made with three independent perspectives: performance/resilience, testability/maintainability, minimalism). All Phase 3 decisions (P3-A, P3-B, P3-C, P3-D1 to P3-D6) are approved and final: every field was explained back and confirmed by the architect on 2026-11-17 (P3-D4 and P3-D6 after first being left DRAFT). No DRAFT field is left in Phase 3. **The Phase 3 plan was approved on 2026-11-17:** the target diagram (below), the test plan (`phase3-plan.md` section 4) and sub-phases 3a-3e (`phase3-plan.md` section 5). Implementation has not started. The cumulative diagram at the top of this file is still the as-built Phase 2 state; it is replaced by the as-built Phase 3 state at the end of the phase.
+- Fields marked **DRAFT** are not final until the architect confirms they can explain them.
+
+## Context
+
+### Requirements referenced
+**In this section FRn/NFRn mean Phase 3.** Phase 2 ids carry the prefix **P2-**, Phase 1 ids **P1-**.
+
+| Id | Requirement |
+|---|---|
+| FR1 | Route handlers do not import off-the-shelf libraries directly. All access goes through our abstractions. |
+| FR2 | Cross-cutting concerns (request correlation, structured logging, error mapping) are handled once in a middleware pipeline. |
+| FR3 | External API behavior is unchanged. All Phase 1 and Phase 2 tests still pass. |
+| NFR1 | Test isolation: unit tests run with no real infrastructure (no DB, no network, no real-time server). |
+| NFR2 | Suite speed: the test suite is faster than at the end of Phase 2 (measured on the unit suite, P3-A). |
+| NFR3 | One-file swap: switching the technology of an abstracted component touches only the file implementing that abstraction. |
+
+| AC | Acceptance criterion |
+|---|---|
+| AC1 | No off-the-shelf library (database driver, real-time, auth, monitoring) is imported directly by any route handler. |
+| AC2 | Cross-cutting concerns (request ID, structured logging, error mapping) are visible in the request lifecycle and not duplicated across handlers. |
+| AC3 | New unit tests run without external infrastructure: at least the in-memory implementations and the middleware behavior. |
+| AC4 | All Phase 1 and Phase 2 tests still pass without changes (zero observable behavior change). |
+| AC5 | Swapping the technology of one abstracted component touches only its implementation file (the library import appears in one place). |
+
+Quality-attribute ranking: **Performance > Resilience > Scalability > Consistency > Maintainability.**
+
+Constraints (do not yet):
+- no domain layer; handlers may still hold rules such as "only the owner can edit" (Phase 4);
+- no use cases, DTOs or input validators (Phase 5);
+- repositories are pure CRUD; permission checks and validation stay in the handlers (Phases 4 and 5);
+- no architectural patterns such as CQRS or Event Sourcing (Phase 6).
+
+Decision-file note: the worksheet asks for `phase3-decisions.md` with a "Decisions Made" digest. Per the working agreement, the single decision log is this file, in the 5-field format.
+
+### Contract changes this phase makes (approved so far)
+- **C15:** every HTTP response carries an `X-Request-Id` header (additive; P3-C). No route, status code, body, cookie, redirect, socket message or metric name changes.
+
+### Approved plan: target diagram (planned, not as-built)
+
+Approved by the Software Architect on 2026-11-17. Inside the app box, one subgraph per layer folder (P3-D6); teal = new in Phase 3; dotted arrows = an interface and its production adapter (P3-D2). Not shown: in-memory implementations and contract tests (`tests/`), `scripts/init-schema.js`, `wipe-data.sh`, `BACKUP_DIR`.
+
+```mermaid
+flowchart TB
+  user([User])
+  operator([Operator])
+
+  subgraph PRES["Presentation layer: browser"]
+    login["login.html"]
+    idx["index.html<br/>own documents list"]
+    doc["doc.html<br/>editor, autosave, R1-R6"]
+  end
+
+  subgraph EXT["External identity (SaaS, HTTPS)"]
+    workos["WorkOS AuthKit"]
+    google["Google OAuth"]
+  end
+
+  subgraph EDGE["Edge layer"]
+    nginx["nginx 1.27<br/>proxy, failover, WebSocket,<br/>auth rate limit"]
+  end
+
+  subgraph APP["Application: app1 + app2 (same image, Node 22, stateless)"]
+    root["server.js: composition root<br/>config once, builds adapters,<br/>createApp(deps), start/stop order"]
+    subgraph WEB["Web layer: src/app.js, src/http, src/realtime (no library imports)"]
+      mw["Middleware pipeline<br/>1 request ID, X-Request-Id header<br/>2 access log + timing + metrics<br/>3 static  4 session check, JSON-only<br/>5 routes  6 error mapper"]
+      routes["Route handlers<br/>/api/docs, /api/auth/*, /healthz, /metrics<br/>throw typed errors; ownership rule here"]
+      rth["Real-time handlers<br/>handshake, join, edit, sweep"]
+    end
+    subgraph PORTS["Abstraction layer: src/ports (our interfaces)"]
+      repo["Document / Session / User<br/>Repository (generic conditions)"]
+      gw["RealtimeGateway"]
+      idp["IdentityProvider"]
+    end
+    subgraph ADP["Adapters: src/adapters (the only library imports)"]
+      pga["postgres.js<br/>pg Pool"]
+      sio["socketio.js<br/>Socket.IO"]
+      rfo["redis-fanout.js<br/>redis + redis-adapter"]
+      wos["workos.js<br/>fetch, 3 s timeout"]
+      pma["prometheus.js<br/>prom-client (module, no seam)"]
+    end
+  end
+
+  subgraph DATA["Data layer"]
+    pg[("PostgreSQL 16<br/>documents, users, sessions")]
+    redis[("Redis 7<br/>pub/sub, soft dependency")]
+  end
+
+  subgraph OPS["Operations"]
+    schema["schema migrations 001-004"]
+    backup["backup, hourly pg_dump"]
+    prom["Prometheus"]
+    am["Alertmanager"]
+    graf["Grafana"]
+  end
+
+  user --> PRES
+  user -- "HTTPS sign-in" --> workos
+  workos --> google
+  login -- "HTTP" --> nginx
+  idx -- "HTTP + cookie" --> nginx
+  doc -- "HTTP + WebSocket + cookie" --> nginx
+  nginx -- "HTTP" --> mw
+  nginx -- "WebSocket" --> sio
+  root -- "createApp(deps)" --> mw
+  mw --> routes
+  mw -- "metrics" --> pma
+  sio -- "events" --> rth
+  routes --> repo
+  routes -- "saved, disconnect" --> gw
+  routes --> idp
+  rth --> repo
+  repo -. "implemented by" .-> pga
+  gw -. "implemented by" .-> sio
+  idp -. "implemented by" .-> wos
+  sio -- "Socket.IO adapter" --> rfo
+  pga -- "SQL" --> pg
+  rfo -- "pub/sub" --> redis
+  wos -- "HTTPS API" --> workos
+  schema -- "DDL" --> pg
+  backup -- "pg_dump" --> pg
+  prom -- "scrape /metrics/prometheus<br/>internal network, each replica" --> mw
+  prom --> am
+  graf -- "PromQL" --> prom
+  operator --> graf
+
+  classDef p0 fill:#e8f0fe,stroke:#4a6fa5,color:#000
+  classDef p1 fill:#e6f4ea,stroke:#3b7d4f,color:#000
+  classDef p2 fill:#fde8d7,stroke:#c0612b,color:#000
+  classDef p2e fill:#efe4fb,stroke:#6b3fa0,color:#000
+  classDef p3 fill:#d9f2ef,stroke:#00796b,stroke-width:2px,color:#000
+  class idx,doc p0
+  class nginx,pg,schema,backup p1
+  class login,redis,prom,am,graf,operator p2
+  class workos,google p2e
+  class root,mw,routes,rth,repo,gw,idp,pga,sio,rfo,wos,pma p3
+```
+
+## P3-A. Suite speed (NFR2): split the suite
+
+**Affects:** NFR1, NFR2, AC3, AC4. **Status:** Choice approved by the Software Architect on 2026-11-17; Tradeoff and Revisit when explained back and confirmed the same day.
+
+- **Choice:**
+  - Add `npm run test:unit`: no infrastructure, runs in seconds. It sits next to the existing Docker tests.
+  - NFR2 is measured on the unit suite, for daily development. The full `npm test` is not expected to get faster.
+  - The existing tests stay unchanged (AC4); only the way they are run is organized.
+- **Why:**
+  - NFR1 and NFR2 cannot be met by the existing tests: they are black-box tests against Docker stacks and must not change (AC4).
+  - Most of the full run's ≈ 15 min is Docker startup and the monitoring test waiting for `HighErrorRate` (P2-D4). No refactor removes that.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **Split, with the unit suite as the NFR2 measure (chosen).** Advantages: meets NFR1 and NFR2 without touching prior tests. Disadvantages: two suites to run and maintain.
+  - **Make the full suite faster** (parallel stacks, shorter alert wait). Advantage: one command stays fast. Disadvantages: touches the existing tests or the alert rule (AC4, P2-D4).
+  - **Unit tests only, Docker tests on demand.** Advantage: fastest daily loop. Disadvantage: the ACs are no longer proven on every full run.
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - The full `npm test` stays about 15 min and even gets slightly longer (the new unit tests). Only `test:unit` is fast; it helps daily development, not the full run before a commit.
+  - **A passing unit run proves nothing about the real infrastructure** (SQL, Socket.IO/Redis, nginx, WorkOS wiring): the unit tests run on in-memory implementations. An adapter bug, or an in-memory implementation that behaves differently from the real one, is found only by the slow suite (the contract tests reduce this, they do not remove it). Only the full `npm test` proves the acceptance criteria.
+  - A second script to maintain, and someone could run only the unit tests and skip the stack tests.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - Bugs keep passing `test:unit` and failing only in the Docker tests (or reach production), because a real adapter behaves differently from its in-memory implementation. The unit suite then gives false confidence and the contract tests are not enough.
+  - Running only `test:unit` before a commit becomes a habit and the Docker tests get skipped, so the split weakens the quality gate instead of helping.
+  - The full run (≈ 15 min, a little more with the new tests) becomes a real bottleneck for development or CI, for example past about 20 min, so splitting is not enough and the Docker tests need to run in parallel (separate CI runners) or be shortened.
+
+## P3-B. Repository writes and reads with a generic condition (PUT atomicity vs pure CRUD)
+
+**Affects:** FR1, FR3, AC4, constraint "repositories are pure CRUD", P2-D2b, P2-D3b, P2-D3c, C1-C14. **Status:** Choice and its four details approved by the Software Architect on 2026-11-17; Tradeoff and Revisit when explained back and confirmed the same day.
+
+- **Choice:**
+  - Repository methods take a **generic condition built by the handler**, for example `{ id, ownerId, version }`. The repository does not know what ownership means.
+  - **The same kind of condition is used by `findOne`, `list`, `updateWhere` and `deleteWhere`,** not only by the update.
+  - `updateWhere(condition, values)` performs **one atomic conditional write** and returns the updated row or "not updated". The PUT stays atomic, so version/409 and C1-C14 are unchanged.
+  - **The handler passes the new version:** the condition has `version: v`, the new values have `version: v + 1`. The repository knows nothing about version conflicts; it sets `updatedAt` itself (storage bookkeeping).
+  - **A condition may use only a fixed set of fields per repository, with equality only.** An unknown field is a programming error (it throws; it is never a 400).
+  - **Socket `join` becomes two repository calls** (the session is still live, then `findOne({ id, ownerId })`) instead of one SQL JOIN of `documents` and `sessions`.
+  - 404 vs 409 after a failed update is told apart by a second read, as today (failure path only). The in-memory implementation checks and writes with no `await` in between, so it is as atomic as the SQL statement.
+- **Why:**
+  - The worksheet constraint keeps permission checks out of the repository until Phases 4-5, so ownership must not move into it.
+  - Moving the owner check into the handler as "read, then check" would add a round trip to GET and DELETE (Performance is ranked first) and leave a gap between the check and the delete. A condition evaluated inside the one storage call keeps every document operation a single atomic statement, as in Phase 2.
+  - A pure CRUD repository cannot JOIN across tables; the extra round trip on `join` is never on the edit path (edits do not touch the database).
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **Generic condition on every read, update and delete (chosen).** Advantages: atomic, one round trip, repository stays rule-free. Disadvantage: handlers know storage field names.
+  - **Ownership-aware repository methods** (`updateOwned(userId, ...)`). Advantage: simplest handlers. Disadvantage: puts a permission rule in the repository (breaks the constraint).
+  - **Read, then check in the handler, then write by id.** Advantage: the plainest CRUD. Disadvantages: an extra round trip, a check-then-act gap, and the PUT's version check is no longer atomic.
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **No single home for the ownership rule.** Each handler that touches a document builds its own `{ ownerId }` condition: list, GET, PUT, DELETE and socket `join` (5 places). It hurts when the rule changes (for example sharing in Phase 4), or when a handler forgets the condition and opens a permission hole.
+  - **The repository does not hide the details.** Handlers must know which fields a condition may use and that the version appears twice (`version: v` in the condition, `v + 1` in the new values). After "not updated" the PUT handler cannot answer 409 directly: the update alone cannot tell "missing or someone else's" (404, C3) from "mine with a version mismatch" (409), so it does a second read, `findOne({ id, ownerId })`: nothing found means 404, otherwise 409 with the version it read. Mapping "not updated" straight to 409 would reveal that another user's document exists. A mistake in building a condition is a silent bug; it hurts when a new handler is added.
+  - **One extra round trip on socket `join`** (two repository calls instead of one SQL JOIN). It hurts if joins become frequent, for example many reconnects after a replica restart. It is never on the edit path.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - Phase 4 moves the ownership rule into the domain layer (that one place then builds the condition).
+  - Sharing (Phase 4): access is no longer "owner equals user", and an equality condition cannot express "the user is in the document's access list".
+  - A condition needs more than equality (ranges, OR).
+  - A storage technology without an **atomic conditional write (compare-and-set)** is considered: the PUT would lose its atomicity and the 409 mechanism would break.
+  - Handlers start repeating the same condition-building code in many places.
+
+## P3-C. Request ID and the access log line (sub-decision of D3)
+
+**Affects:** FR2, AC2, AC4, C15. **Status:** Choice approved by the Software Architect on 2026-11-17 (option 3-ii); Considered, Tradeoff and Revisit when explained back and confirmed the same day. The rest of D3 (which concerns, middleware order, error types, deferred items) is not decided yet.
+
+- **Choice:**
+  - The request ID is **created once in middleware** (an inbound `X-Request-Id` is reused only if it matches a safe pattern; otherwise a new UUID).
+  - It is **returned in the `X-Request-Id` response header (C15)** and **written on the other log lines of the request** (for example `storage error`, `WorkOS unreachable`).
+  - **The access log line stays unchanged** (`ts, level, instance, method, path, status, durationMs`). It is not added to error bodies.
+  - **No change to any prior test.**
+- **Why:**
+  - No worksheet sentence requires the request ID or the user on the access line: FR2 and AC2 require request correlation, structured logging and error mapping to be handled once and visible in the request lifecycle. "JSON to stdout with request ID, user, ..." describes one candidate in the worksheet's Decision 3.
+  - `tests/api/observability.test.js` asserts the exact key set of every access line, and error bodies are compared with `deepEqual`. Adding a field there changes a prior test, which AC4 forbids. The ranking does not favor either option, so AC4 decides.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **3-ii, access line unchanged (chosen).** Advantages: zero prior-test change; FR2/AC2 met (created once, in the header and on the request's other log lines); no new log contract. Disadvantage: weaker correlation than the worksheet's candidate.
+  - **3-i, add `requestId` and `userId` to the access line and change one assertion.** Advantages: one line answers which request, which user, what status, how long; access and error lines join by ID. Disadvantages: changes a Phase 1 test (AC4); a new log-format contract; an internal user id on every line.
+  - **3-iii, a second log line per request carrying the ID.** Rejected: doubles log volume; a workaround, not a design.
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **Exact correlation during an incident.** The access line has no request ID, so it can be matched to the request's error lines only by `instance` + timestamp + path, which is weak when many requests hit the same path at about the same time.
+  - **Knowing who made the request.** The user id is not in the log at all, so "what did this user do" cannot be answered from the logs.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Tooling:** the logs are collected into a search tool, where joining access and error lines by ID is cheap and pays off.
+  - **Later-phase rules:** a later phase opens the log format for change anyway (for example audit or sharing), or needs to know who made each request, so changing the access-line test is part of a planned change and not a forbidden one.
+  - **Operations:** a real incident where an access line could not be matched to its error, or the affected user could not be told. Then the tradeoff is no longer theoretical.
+
+## P3-D1. What to abstract
+
+**Affects:** FR1, NFR1, NFR3, AC1, AC5. **Status:** Choice approved by the Software Architect on 2026-11-17 (option 1A); Considered, Tradeoff and Revisit when explained back and confirmed the same day. How each seam is shaped is P3-D2 (not decided yet).
+
+- **Choice:**
+  - **Seams (abstractions) for three dependencies:** storage (`pg`), real-time (Socket.IO), identity provider (the WorkOS API).
+  - **Consolidated, no seam of their own:** `prom-client` moves into one metrics module, the only file that imports it; Redis (`redis`, `@socket.io/redis-adapter`) moves into its own file, used only by the real-time adapter.
+  - **Not abstracted:** Express (the web layer itself; handlers are Express handlers by definition) and `scripts/init-schema.js` (a separate one-shot migration process, not the app; it keeps its own `pg` import, and AC5 is scoped to the app).
+- **Why:** the count on `server.js` at `296990d` (the whole backend; "files" is 1 for every library, so places and lines decide):
+
+| Dependency | Route handlers using it directly | Lines that change on a swap |
+|---|---|---|
+| `pg` | 9 (+ session check, 2 helpers, 3 socket places) | ≈ 58 |
+| Socket.IO | 2 (PUT `saved`, logout disconnect) + the socket block | ≈ 85 |
+| WorkOS API (plain `fetch`, no SDK) | 3 (login, callback, logout) | ≈ 60 |
+| `prom-client` | 1 (`/metrics/prometheus`) | ≈ 75, most already in one block |
+| Redis + its Socket.IO adapter | 0 | ≈ 62, already in one function |
+
+  - The top three by handlers coupled get seams (the worksheet's "pick the 2-3 worst"). WorkOS has no library import; its seam is earned by coupling (3 handlers build WorkOS URLs and read WorkOS responses, so an identity-provider swap would touch 3 handlers, NFR3) and by testability (the callback can be unit-tested without the HTTP fake WorkOS, NFR1).
+  - `prom-client` and Redis are already almost in one place: moving them gives one import site per library (AC5) without the cost of a seam.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **1A, three seams and two consolidations (chosen).** Advantages: follows the count; one import site per library (AC1, AC5); auth handlers unit-testable (NFR1); identity swap touches one file (NFR3). Disadvantages: the WorkOS seam is argued from coupling, not an import; three adapters plus two moved modules to maintain.
+  - **1B, two seams (`pg`, Socket.IO), WorkOS and metrics only moved.** Advantages: fewest files; literally meets AC1. Disadvantages: login, callback and logout still know WorkOS shapes (NFR3 not met for identity); callback tests still need the HTTP fake (NFR1 weaker).
+  - **1C, all five abstracted, each with an in-memory implementation.** Advantage: uniform. Disadvantages: Redis has 0 handler call sites and `prom-client` already runs in-process, so the extra implementations buy nothing (over-engineering).
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **Simplicity of reading.** We add three adapters, their interfaces, three in-memory implementations with their contract tests, and two moved modules. To understand a handler you jump from handler to interface to implementation.
+  - **A truly provider-neutral identity seam.** The interface is shaped after the WorkOS redirect flow (login, callback, logout). A provider that works differently changes the interface itself, not only the adapter file, so "swap in one file" holds only for similar providers.
+  - **Seams for metrics and Redis.** Metrics behavior can be tested only through the real `prom-client`, and Redis fan-out only in the Docker tests (no in-memory implementation). Replacing Redis changes only `redis-fanout.js`, because it builds the Socket.IO adapter and the Socket.IO adapter file just plugs in whatever it gets; replacing Socket.IO changes both files, because `redis-fanout.js` produces a Socket.IO-specific adapter.
+  - **Abstraction of Express and `init-schema.js`.** Changing the web framework touches every handler. Changing the database touches the storage adapter and also `init-schema.js` (its own `pg` import) and the SQL migrations 001-004.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Identity provider:** a second provider is planned, or one that works differently (SAML, tokens without a redirect), because the interface itself would change.
+  - **Metrics:** metric behavior in handlers must be tested in isolation, or we move to another monitoring tool, so a Facade with a test version pays off.
+  - **Express:** changing the web framework is considered, because the handlers themselves become the thing to separate.
+  - **Redis:** behavior that depends on Redis beyond fan-out is added (cache, rate limiting), or it must be tested without Docker, so Redis earns its own seam.
+  - **Database:** changing the database is considered, because `init-schema.js` and migrations 001-004 enter the plan and AC5 (app only) is not enough.
+
+## P3-D2. Shape of each seam, and the core APIs
+
+**Affects:** FR1, NFR1, NFR3, AC1, AC3, AC5, P3-B, P3-D1. **Status:** Choice (2A-S, 2A-R, 2A-I) and the core APIs approved by the Software Architect on 2026-11-17; Considered, Tradeoff and Revisit when explained back and confirmed the same day. `prom-client` and Redis need no shape decision: per P3-D1 each is a plain module in one file, with no interface and no test version.
+
+- **Choice:**
+  - **Storage (2A-S):** three repository interfaces, `DocumentRepository`, `SessionRepository`, `UserRepository`, plus `ping()` and `close()`. **One file (`postgres.js`) implements all three** and is the only file that imports `pg`; one in-memory implementation serves the unit tests. The adapter turns every driver error into our `StorageUnavailableError`, keeping the driver error as its cause.
+  - **Real-time (2A-R):** a `RealtimeGateway` interface. The Socket.IO adapter only translates events into calls to our own library-free real-time handlers (handshake check, `join`, `edit`, sweep) and emits what they return. An in-memory gateway serves the unit tests.
+  - **Identity (2A-I):** an `IdentityProvider` interface with three methods; failures are returned as results, not thrown. The handlers keep the flow and the rules (state cookie, mapping users by WorkOS id (L3), session creation); the adapter knows only WorkOS URLs and response shapes. An in-memory provider serves the unit tests; the HTTP fake WorkOS keeps driving the real adapter in the Docker tests.
+  - **Core APIs (approved):**
+
+| Interface | Methods |
+|---|---|
+| `DocumentRepository` | `list(where)` → summaries `{id, title, updatedAt}` · `create({id, title, ownerId})` · `findOne(where)` · `updateWhere(where, values)` → document or null · `deleteWhere(where)` → count. Allowed condition fields: `id`, `ownerId`, `version` (P3-B) |
+| `SessionRepository` | `create({tokenHash, userId, maxAgeSeconds, workosSessionId})` · `findLive(tokenHash)` → `{userId}` or null · `liveTokenHashes(hashes)` → set (the sweep's one bulk query) · `deleteByTokenHash(hash)` → `{workosSessionId}` or null · `deleteExpiredForUser(userId)` |
+| `UserRepository` | `findByWorkosId(id)` · `createIfAbsent({id, email, workosUserId})` → id, or null on an email conflict · `findById(id)` → `{id, email}` |
+| `RealtimeGateway` | `attach(httpServer, {authenticate, onJoin, onEdit})` · `broadcastToDoc(docId, event, payload)` (to everyone, for `saved`) · relay to everyone except the sender after `onEdit` accepts · `disconnectSession(tokenHash)` (all replicas) · `localConnections()` · `disconnectLocal(ids)` · `connectionCount()` · `close()` |
+| `IdentityProvider` | `authorizationUrl({provider, state, redirectUri})` · `exchangeCode(code)` → `{ok: true, user: {id, email}, sessionId, durationMs}` or `{ok: false, reason: 'invalid_code' or 'unavailable', durationMs}` · `logoutUrl(sessionId, returnTo)` |
+| metrics module (no seam, P3-D1) | `recordHttp` · `recordLogin` · `recordWorkosCall` · `countError(kind)` · `countPubsubError()` · `connectionSource(fn)` · `render()`. Metric names, labels and buckets byte-identical |
+
+  - `findLive` ("not expired") is a fixed method, not a generic condition: expiry is part of what a session is (storage level), not a permission rule, so P3-B's equality-only rule holds. `exchangeCode` returns `durationMs` so the callback keeps leaving the WorkOS wait out of the NFR1 login metric (P2-E2).
+- **Why:**
+  - Every library ends up in exactly one file and our rules stay out of the adapters: a swap rewrites only the adapter (NFR3, AC5), and the rules are unit-testable on in-memory implementations (NFR1).
+  - One Postgres file for three interfaces: three small interfaces that match the tables, but one `pg` import (three files would break NFR3).
+  - Real-time rules (session check, ownership on `join`, edit validation) and identity rules (state, L3 mapping, session creation) are not moved into the adapters, which the "no domain layer yet" constraint and NFR3 both require.
+  - Votes: all three perspectives chose an interface for storage and real-time; two of three for identity.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - Storage: **2A-S three interfaces, one file (chosen)**; 2B-S one `Store` interface with every method (one dependency, but a big mixed interface every test version must implement); 2C-S three interfaces, three Postgres files (one file per table, but `pg` in three files breaks NFR3).
+  - Real-time: **2A-R gateway with handlers outside (chosen)**; 2B-R outbound-only interface with handshake/`join`/`edit` left inside the Socket.IO file (fewer moves, but rules and storage calls in the adapter: NFR3 fails and the rules cannot be unit-tested); 2C-R Strategy (nothing varies at runtime; rejected).
+  - Identity: **2A-I three-method interface with result values (chosen)**; 2B-I a Facade over the whole login (simplest handler, but user mapping and session creation move into the WorkOS file, against the constraint, and a provider swap rewrites our rules); 2C-I one injected `exchangeCode` function (smallest change, but login and logout still build WorkOS URLs: NFR3 only partly met).
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **Storage:** `postgres.js` is one long file with three repositories. The in-memory implementation must copy Postgres exactly: the P3-B equality conditions on `updateWhere`, `findOne` and `deleteWhere`, and `createIfAbsent` in the user-creation race (null on an email conflict). If it differs, unit tests pass and the bug shows only in Docker; the contract tests reduce this risk but do not remove it. Because every driver error becomes `StorageUnavailableError`, handlers lose the ability to react differently to different database errors and see every failure as 503; the log keeps the original driver error (kept as the cause and written by the error mapper), and expected outcomes such as an email conflict come back as null, not as an error.
+  - **Real-time:** one more hop on every socket event, including the edit relay, the busiest path, where performance ranks first, so it must be measured. The gateway is built around Socket.IO rooms and "everyone except the sender", which another transport may not have, so a swap could change the interface itself.
+  - **Identity:** every handler must check `ok` and handle both outcomes; a handler that forgets silently ignores a failure. Two WorkOS doubles (in-memory and the HTTP fake) must be kept in step with the real API.
+  - **APIs:** the methods are specific, so every new storage need means a new method in the interface, in Postgres and in the in-memory implementation, plus a contract test. That is more work than a generic condition, and it grows with each feature.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Storage file:** `postgres.js` grows too large to navigate or change safely, or one table moves to a different store (for example sessions to Redis).
+  - **Storage, in-memory:** the contract tests keep showing behavior gaps between the in-memory implementation and Postgres, so it no longer represents reality.
+  - **Real-time:** a measurement on the edit path (the Phase 2 edit-to-peer p95 test) shows the extra hop hurts performance, or we change to a transport without rooms.
+  - **Identity:** a second provider is planned, or one that works differently (linked to P3-D1's trigger).
+  - **APIs:** the interfaces keep growing with specific methods, and a later phase (domain layer in Phase 4, use cases in Phase 5) should absorb that growth, so the shape of the APIs must be reviewed.
+
+## P3-D5. Dependency injection: explicit `createApp(deps)`
+
+**Affects:** NFR1, AC3, AC5, P3-D2. **Status:** Choice approved by the Software Architect on 2026-11-17 (option 5A); Considered, Tradeoff and Revisit when explained back and confirmed the same day.
+
+- **Choice:**
+  - An explicit **`createApp(deps)` factory**, no container and no framework.
+  - **`server.js` stays the entry point** (the Dockerfile and the observability test start it) and becomes the **composition root**:
+    1. read the configuration from the environment **once** (app modules never read `process.env`);
+    2. check it and exit 1 before listening (today's `configError()`);
+    3. build the real adapters (storage, metrics, identity, real-time with Redis fan-out);
+    4. `createApp({ documents, sessions, users, storage, realtime, identity, metrics, log, config, clock })`;
+    5. attach real-time to the HTTP server, then listen;
+    6. on SIGTERM keep today's order: close real-time (`io.close()` also closes the HTTP server), then storage, then exit.
+  - Dependencies are built once at startup, never per request. Unit tests call `createApp(fakes)` with the in-memory implementations and a fake `clock`.
+- **Why:**
+  - About ten dependencies: one visible call wires them all, with no new library and no new concept (NFR1: a test swaps everything in one line).
+  - Votes: all three perspectives chose 5A; the worksheet notes "explicit, no framework" fits most Phase 3 stacks.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **5A explicit `createApp(deps)` (chosen).** Advantages: no magic, greppable, no new library, tests swap everything in one line. Disadvantages: the `deps` object is maintained by hand; nothing in the language stops a library or global from being imported again (guarded by the AC1/AC5 import test).
+  - **5B a small custom container (`register` / `resolve`).** Advantages: one registry, lazy creation. Disadvantages: hides the wiring behind string names; a wrong name fails only at runtime; one more concept, no gain at this size.
+  - **5C a DI framework (Awilix, InversifyJS, NestJS).** Advantages: lifetimes and scopes, automatic wiring. Disadvantages: a new dependency and learning cost; InversifyJS wants TypeScript decorators; NestJS would replace Express (a rewrite, against FR3).
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **An automatic deps object.** It is maintained by hand: every new dependency means a new field in `createApp`, in `server.js` and in the test fakes, and a forgotten field fails only at runtime.
+  - **Language-level protection.** A developer can still import `pg`, `socket.io` or a global directly inside a handler and bring back the coupling. The only guard is the AC1/AC5 import test, with its mutation check.
+  - **Order and scope.** `server.js` owns the startup and shutdown order (configuration check and exit 1 before listening; on SIGTERM close real-time, then storage, then exit). Rearranged, the server could listen with a bad configuration, or in-flight requests could hit a closed pool and get 503s during shutdown (`io.close()` also closes the HTTP server, which is why real-time closes first). There is no per-request scope as a framework gives; request-specific data such as the request ID reaches the code through the middleware (`req` / `res.locals`), not through the dependencies.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Size:** `deps` grows to roughly 15-20 dependencies, or forgotten fields keep causing runtime errors, or `createApp` becomes too long to read.
+  - **More than one entry point:** a new process needs the same dependencies (a background worker, a migration process that uses the adapters, a second service), which would force a second composition root and repeated wiring.
+  - **Lifetimes:** a need for per-request scopes, for example Phase 5 use cases that need their own instance per request (with the user and request ID inside), or a transaction per request, which a container or framework provides and we do not.
+
+## P3-D3. Cross-cutting concerns: middleware pipeline, error types, deferred items
+
+**Affects:** FR2, FR3, NFR1, AC2, AC4, P3-C. **Status:** Choice approved by the Software Architect on 2026-11-17 (3a-A, 3b-A, 3c-A, with the middleware order and the "outside the error mapper" list); Considered, Tradeoff and Revisit when explained back and confirmed the same day. The request ID and the access line are P3-C.
+
+- **Choice:**
+  - **Concerns added:** request correlation (P3-C), structured logging, centralized error handling, response timing. Timing stays a log field and a metric only, as today.
+  - **Middleware order:**
+    1. request context (request ID, start time);
+    2. access log, timing and HTTP metrics, recorded when the response finishes: today's hook moved intact (`X-Probe` neither logged nor counted; `/healthz` and `/metrics` logged but not counted; `/metrics/prometheus` neither; route templates as labels; the callback's login result and WorkOS wait time);
+    3. static files;
+    4. per route group: session check (401 → 503 → 401, unchanged), JSON-only (415), body parser;
+    5. routes, which throw typed errors instead of writing error responses;
+    6. the error mapper.
+  - **No new JSON 404:** unknown paths keep Express's default 404.
+  - **Outside the error mapper:** `/healthz` (its own 503 body), the callback's redirects to `/login.html?error=<reason>` (outcomes, not errors), and socket handlers (ack codes such as `unavailable`).
+  - **3a-A error types:** `AppError` (base: status and body; used directly for 415 and the body parser's 400/413), `ValidationError` (400, message), `UnauthenticatedError` (401), `NotFoundError` (404 `Document not found`), `ConflictError` (409 with `currentVersion`), `StorageUnavailableError` (503, keeps the driver error as its cause, P3-D2). No `ForbiddenError`: another user's document is a 404 by contract C3. Each type maps to today's exact status and body.
+  - **3b-A unexpected errors keep today's two paths:** an unknown rejection inside an async route handler becomes `StorageUnavailableError` (503 `Storage unavailable`, `app_errors_total{kind="storage"}`, today's `handle()`); anything else reaching the final mapper is 500 `Internal error` (`kind="unhandled"`).
+  - **3c-A deferred:** rate limiting (stays in nginx, P2-D2b), CORS (same-origin only), security headers, input validation (Phase 5), tracing / OpenTelemetry, log-level configuration, nginx generating the request ID, request ID on socket events, a timing response header.
+- **Why:**
+  - FR2/AC2: each concern is written once, in a visible place in the pipeline; handlers only throw.
+  - FR3/AC4: every status, body, counter and log rule stays exactly as in Phase 2; that rules out the JSON 404, the 500-for-everything mapping and a timing header.
+  - Votes: all three perspectives put log, timing and metrics in one finish hook with the mapper last; error types 6 / 5 / 3 (3a-A in the middle); two of three kept 503 for unknown errors.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - Error types: **3a-A base plus five (chosen)**; 3a-B `HttpError` plus `NotFound` and `Conflict` (fewest types, but 400/401/503 are anonymous numbers); 3a-C one generic `HttpError` (just `res.status()` moved into a throw; centralizes nothing).
+  - Unexpected errors: **3b-A keep both paths (chosen)**; 3b-B every unknown error is 500 `unhandled` (honest, but a behavior change: a different counter moves); 3b-C every unknown error is 503 (hides today's 500 cases; rejected).
+  - Deferred: **3c-A defer all (chosen)**; 3c-B add a `Server-Timing` header (visible in dev tools, but a new contract item nothing consumes).
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **Error types:** six names to learn, each of which must stay mapped to today's exact status and body, so an accidental body change is a contract change. The new AC2 middleware tests check each type against today's exact status and body, so a mapping change fails in `test:unit`, and the old tests catch it in the Docker suite. Status numbers still appear outside the types: `AppError` used directly (415, body parser 400/413), `/healthz` with its own 503, and socket ack codes.
+  - **Unexpected errors:** a programming bug inside a handler looks like 503 "Storage unavailable" and moves the `kind=storage` counter, so an alert may send the on-call person to Postgres while the bug is in the code; the log line still shows the real error. Two paths (503 inside handlers, 500 in the final middleware) are more complicated than one rule; they exist only to avoid a behavior change.
+  - **Centralization:** three places stay outside the error mapper (`/healthz`, the callback redirects, socket handlers), so "errors are handled once" is true only for regular HTTP routes, not for the whole system.
+  - **Deferred:** no application-level rate limiting, CORS or security headers; no request ID from nginx, so no following a request across replicas or to WorkOS, and no tracing; no request ID on socket events.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Unexpected errors:** a real incident where a code bug was reported as 503 "storage" and the `kind=storage` counter misled the on-call person, or false storage alerts appear. Then move to 3b-B (every unknown error is 500 `unhandled`), approved as an explicit behavior change.
+  - **Error format:** the API changes how it reports errors (a standard error format or a new API version), which reshapes the error types.
+  - **Centralization:** socket handlers, `/healthz` or the callback need to share the same pipeline, for example a feature that needs uniform error reporting on socket events.
+  - **Exposure:** the way the app is reached changes (a public API, more origins, or nginx removed from the front), which brings rate limiting, CORS or security headers back in.
+  - **Tracing:** the system splits into several services or adds more external calls, so following one request across components becomes necessary, which makes a request ID from nginx and propagation worth adding.
+
+## P3-D4. Test fixture strategy: in-memory implementations by default
+
+**Affects:** NFR1, NFR2, AC3, P3-A, P3-D2, P3-D5. **Status:** Choice approved by the Software Architect on 2026-11-17 (option 4A), including the NFR1 interpretation below. Considered, Tradeoff and Revisit when were first left DRAFT, then explained back and confirmed the same day.
+
+- **Choice:**
+  - **The in-memory implementations (P3-D2) are the default fixture** for unit tests: storage, real-time and identity; metrics uses the real `prom-client` with a fresh registry.
+  - **Shared contract tests:** one file per interface takes a factory and runs the same cases. `test:unit` runs it against the in-memory implementation; a new Docker test runs **the same file** against real Postgres, and the real WorkOS adapter against the HTTP fake WorkOS. Cases include the conditional write and its race, the allowed condition fields, expiry boundaries, `null` on an email conflict, the user-creation race and the sweep's bulk lookup.
+  - **A fault switch** in the in-memory implementations (`down`, `failNext`) for the 503 paths; **a fake `clock`** injected through `createApp` for session expiry.
+  - **No mocking library** (no sinon, no jest); the built-in `node:test` `mock` only for a rare one-off spy.
+  - **NFR1 interpretation (approved):** "no network" means **no external infrastructure**. Handler tests start `createApp(fakes)` on a random port on 127.0.0.1 inside the test process and call it with `fetch`; nothing outside the process is reached (no Docker, no DNS, no external host). This is allowed.
+- **Why:**
+  - NFR1 and NFR2: no infrastructure and seconds, not minutes.
+  - Tests check behavior, not call shapes, so they survive the refactor; the contract run catches drift between an in-memory implementation and the real adapter (P3-A, P3-D2 Tradeoffs).
+  - Loopback handler tests exercise Express's real request handling (the middleware order of P3-D3) without a new library.
+  - Votes: all three perspectives chose in-memory implementations with shared contract tests.
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **4A in-memory implementations as the default (chosen).** Advantages: behavior-level tests that survive refactoring; fast and deterministic; drift caught by the contract run. Disadvantages: the in-memory implementations are code to write and maintain; contract tests reduce drift but do not remove it.
+  - **4B per-test mocks or stubs (sinon, `mock.method`) as the default.** Advantages: exact control of each call; nothing to write up front. Disadvantages: every test re-describes how the database behaves; tests break when call shapes change; drift between a mock and Postgres is invisible. Fits a single rare failure the fault switch cannot express.
+  - **4C Testcontainers.** Advantage: closest to production. Disadvantages: needs Docker (NFR1) and seconds per container (NFR2); the existing Docker suite and the new contract run already play this role.
+  - For the NFR1 question: **loopback inside the process (chosen)** vs hand-made request and response objects (no sockets, but fragile: skips Express's real request handling) or an injection library (a new dependency).
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **Maintenance:** every new interface method is written three times: in Postgres, in the in-memory implementation, and as a contract case that runs against both. The fault switch and the fake clock must also be kept correct. The in-memory implementation has to behave like Postgres, and the contract case is what checks that it does.
+  - **Partial realism:** contract tests cover only the cases someone wrote, so behavior nobody thought to test can differ between the in-memory implementation and Postgres, and the unit suite will not notice. Examples: timestamp precision, locking under real concurrency, Socket.IO reconnects, and the order of `list` results when two documents have the same `updated_at`: Postgres leaves tied rows in no defined order despite `ORDER BY updated_at DESC`, the in-memory implementation keeps insertion order, and ties are more likely in memory (milliseconds vs microseconds).
+  - **The fault switch is coarse:** it simulates "storage is down" and "the next call fails", but not a slow answer, a partial failure or a hung connection. Those are tested only in the Docker tests.
+  - **The NFR1 reading is ours:** handler tests open a local port, and a strict reviewer could say loopback is still network. Our answer: nothing outside the test process is reached (no Docker, DNS or external host), and NFR1's purpose is tests that do not depend on infrastructure and do not fail for infrastructure reasons.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - The contract run keeps finding gaps, or a bug reaches the Docker tests that the in-memory implementation hid. Then widen the contract cases, and if it continues give more weight to tests against real Postgres.
+  - A failure mode the fault switch cannot express (slowness, timeouts, partial failure) is needed in daily development. Then extend the switch, or use a one-off mock (4B) for that case.
+  - The unit suite goes well past about 10 s, so NFR2 is no longer met. Then find what slowed it (usually loopback tests or rebuilding the app) and fix or split it.
+  - The test environment forbids opening local ports (some sandboxes or CI runners). Then handler tests move to a request-injection library (for example `light-my-request`), which still runs Express's real request handling without a port; the cost is a new dependency. Hand-made request/response objects are not the fallback, because they skip the real pipeline.
+
+## P3-D6. Module layout and the layer of each component
+
+**Affects:** FR1, NFR3, AC1, AC5, P3-D1, P3-D2, P3-D4, P3-D5. **Status:** Choice approved by the Software Architect on 2026-11-17 (option 6A). Considered, Tradeoff and Revisit when were first left DRAFT, then explained back and confirmed the same day.
+
+- **Choice (layers as folders):**
+
+| Path | Layer | What |
+|---|---|---|
+| `server.js` | composition root | configuration, building the adapters, lifecycle (P3-D5) |
+| `src/app.js` | web layer | `createApp(deps)`, the middleware pipeline (P3-D3) |
+| `src/http/middleware/` | web layer, cross-cutting | request context, access log, session check, JSON-only, error mapper |
+| `src/http/routes/` | web layer | `docs.js`, `auth.js`, `ops.js` (`/healthz`, `/metrics`); the ownership rule stays here |
+| `src/realtime/handlers.js` | web layer | handshake check, `join`, `edit`, sweep (library-free, P3-D2) |
+| `src/errors.js`, `src/log.js` | web layer, cross-cutting | the error types (P3-D3); JSON logging to stdout |
+| `src/ports/` | abstraction layer | the interfaces as JSDoc type definitions (no runtime code) |
+| `src/adapters/` | adapters | `postgres.js`, `socketio.js`, `redis-fanout.js`, `workos.js`, `prometheus.js`: the only files that import a library |
+| `tests/fakes/` | test only | the in-memory implementations with the fault switch |
+| `tests/unit/`, `tests/contract/` | test only | unit tests; the shared contract files (P3-D4) |
+
+  - The Dockerfile gains `COPY src ./src` (an image change, no behavior change). `.dockerignore` already excludes `tests/`, so the in-memory implementations never ship.
+- **Why:**
+  - The folder tree shows the layers of the diagram one to one, which is what this phase is about (the course's emphasis on SW layers).
+  - The AC1/AC5 import test becomes one rule: no library outside `src/adapters/`.
+  - Interfaces live in the app (`src/ports/`), so the abstraction layer exists as a real folder; the contract tests stay the executable definition of each interface.
+  - Votes: no majority (testability: layered `src/` with in-memory implementations inside `src/`; minimalism: about eight flat files, in-memory implementations as test helpers; performance: no layout).
+- **Considered (confirmed by the architect, 2026-11-17):**
+  - **6A layers as folders, in-memory implementations under `tests/fakes/` (chosen).** Advantages: tree matches the diagram; simple import test; no test code in the image. Disadvantages: about 15 files instead of 1; an interface in `src/ports/` has one implementation in `src/adapters/` and the other in `tests/fakes/`.
+  - **6B in-memory implementations under `src/adapters/memory/`.** Advantages: both implementations side by side; the app could run without a database. Disadvantages: test code (including the fault switch) ships in the production image; nobody needs a database-free run today.
+  - **6C a few top-level files.** Advantages: fewest files, quick to navigate. Disadvantages: layers invisible in the tree; the import test must name files instead of one folder.
+- **Tradeoff (confirmed by the architect, 2026-11-17):**
+  - **More structure than the code needs:** about 15 files and five folders replace one. Example: adding a stored document field (say `archived`) used to touch two files (`server.js` and a new migration); now it touches six (`src/ports/`, `src/adapters/postgres.js`, the in-memory implementation in `tests/fakes/`, the contract file, `src/http/routes/docs.js`, and the migration).
+  - **Two trees per interface:** to see everything about one interface, open `src/ports/` for the definition, `src/adapters/` for the real implementation, `tests/fakes/` for the test version and `tests/contract/` for the executable definition. No single place shows it all.
+  - **Documentation, not enforcement:** JSDoc types are not checked when the code runs (no TypeScript). If an interface changes and the contract file is updated but an implementation is not, the contract tests catch it (the in-memory implementation in `test:unit`, the real adapter in the Docker run against Postgres). If only the JSDoc in `src/ports/` changes, nothing fails: the documentation silently drifts from the code. The contract file is the executable definition; keeping the JSDoc in step with it is a review item.
+  - **The image change:** `test:unit` runs the code straight from disk and does not build the image, so a new top-level folder without a matching `COPY` in the Dockerfile goes unnoticed there. The container breaks only when it is built and started, so the Docker tests (the full stack and the clean-checkout test) catch it.
+- **Revisit when (confirmed by the architect, 2026-11-17):**
+  - **Phase 4 adds a domain layer or Phase 5 adds use cases:** new layer folders, and the import rule likely needs a second boundary (for example, the domain must not import the web layer), so the tree is updated.
+  - **The project moves to TypeScript:** `src/ports/` becomes real interfaces checked by the compiler, and the JSDoc drift disappears.
+  - **A database-free local run or demo is wanted:** the in-memory implementations move into `src/adapters/memory/` (option 6B), at the cost of test code, including the fault switch, shipping in the image.
+  - **The tree feels heavier than the code** (many folders with one small file each): merge folders.
+
+## Phase 3 summary table
+
+| # | Decision | Chosen | Main driver | Accepted gap |
+|---|---|---|---|---|
+| P3-A | Suite speed | `test:unit` (no infrastructure) beside the Docker tests; NFR2 measured on the unit suite | NFR1, NFR2 without changing prior tests (AC4) | Full run stays ≈ 15 min; a green unit run proves nothing about real infrastructure |
+| P3-B | Repository conditions | Generic equality condition on findOne/list/updateWhere/deleteWhere; handler passes `version: v+1`; `join` as two calls | PUT atomicity and one round trip, rule-free repositories | Ownership rule in 5 handlers until Phase 4; handlers know field names |
+| P3-C | Request ID and access log | ID created once, `X-Request-Id` header (C15), on the request's other log lines; access line unchanged | AC4 (no prior-test change), FR2/AC2 | Access line joins error lines only by time and path; no user per request |
+| P3-D1 | What to abstract | Seams: storage (`pg`), real-time (Socket.IO), identity provider (WorkOS API); `prom-client` and Redis consolidated into one file each; Express and `init-schema.js` not abstracted | Count: handlers coupled and lines on a swap (FR1, NFR1, NFR3) | More files and one more hop; identity interface shaped after WorkOS's flow |
+| P3-D2 | Shape of each seam | 2A-S three repository interfaces, one `postgres.js`; 2A-R `RealtimeGateway` with library-free handlers; 2A-I three-method `IdentityProvider` with result values; core APIs approved | One import per library, rules outside the adapters (NFR1, NFR3) | Long storage file; in-memory must copy Postgres; extra hop on the edit relay; specific methods grow with features |
+| P3-D5 | Dependency injection | Explicit `createApp(deps)`; `server.js` as composition root; configuration read once; startup and shutdown order kept | No new concept or library; one-line swap in tests (NFR1) | Hand-maintained deps; only the import test guards against coupling; no per-request scope |
+| P3-D3 | Cross-cutting concerns | Pipeline: request context → access log/timing/metrics → static → session/JSON/body → routes → error mapper; base plus five error types; unknown errors keep 503 in handlers and 500 elsewhere; rate limit, CORS, tracing and others deferred | FR2/AC2 written once; FR3/AC4 nothing observable changes | A handler bug looks like a storage outage; three places outside the mapper; no tracing or socket correlation |
+| P3-D4 | Test fixtures | In-memory implementations by default; shared contract tests run on in-memory (unit) and on real Postgres and the HTTP fake WorkOS (Docker); fault switch and fake clock; no mocking library; loopback handler tests allowed by NFR1 | NFR1, NFR2; behavior-level tests that survive the refactor | Three implementations to maintain; contract tests cover only written cases; coarse fault switch; the NFR1 reading is ours to defend |
+| P3-D6 | Module layout | Layers as folders: `server.js` root, `src/app.js` + `src/http` + `src/realtime` (web), `src/ports` (interfaces), `src/adapters` (only library imports); in-memory implementations in `tests/fakes`; Dockerfile `COPY src` | Tree matches the diagram; one import rule (AC1, AC5) | About 15 files for one; two trees per interface; ports are documentation only; a forgotten `COPY` shows only in Docker tests |
