@@ -7,8 +7,6 @@ const { sha256 } = require('../middleware/session');
 // parser (mounted on /api/docs by createApp). The ownership rule stays here (P3-B): every call to the
 // DocumentRepository carries `ownerId: req.userId` in its condition, so another user's document is
 // answered exactly like a missing one, 404 (C3), and never 409.
-//
-// TEMPORARY (3a-3b): "saved" still uses the raw Socket.IO server, until the RealtimeGateway of 3c.
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxVersion = 2147483647; // Postgres integer upper bound
@@ -31,7 +29,7 @@ function checkId(req, res, next) {
   next();
 }
 
-function registerDocRoutes(app, { documents, io }) {
+function registerDocRoutes(app, { documents, realtime }) {
   app.get('/api/docs', route(async (req, res) => {
     const list = await documents.list({ ownerId: req.userId });
     res.json(list.map((d) => ({ id: d.id, title: d.title, updatedAt: d.updatedAt.toISOString() })));
@@ -87,7 +85,8 @@ function registerDocRoutes(app, { documents, io }) {
     if (updated) {
       const doc = toDoc(updated);
       // P2-D3b: peers learn the stored version and the hash of its content (they adopt it only under R6).
-      io().to('doc:' + doc.id).emit('saved', { docId: doc.id, version: doc.version, hash: sha256(doc.content) });
+      // Not awaited: the answer never waits for real-time delivery.
+      realtime.broadcastToDoc(doc.id, 'saved', { docId: doc.id, version: doc.version, hash: sha256(doc.content) });
       return res.json(doc);
     }
     // Not updated: a second read, with the same owner condition, tells "missing or someone else's" (404,

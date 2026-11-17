@@ -11,8 +11,8 @@ const { readCookie, readToken, sha256 } = require('../middleware/session');
 // WorkOS tokens are never used to authorize our requests.
 //
 // Storage goes through the repositories (src/ports/storage.js).
-// TEMPORARY (3a-3b): these handlers still use the raw Socket.IO server (until 3c) and build WorkOS URLs and
-// read WorkOS responses themselves (until 3d, IdentityProvider).
+// TEMPORARY (3a-3c): these handlers still build WorkOS URLs and read WorkOS responses themselves (until 3d,
+// IdentityProvider).
 
 const stateCookie = 'wos_state';
 const stateMaxAgeSeconds = 600;
@@ -24,7 +24,7 @@ const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0
 // "unavailable" instead of an nginx 504 (and nginx does not retry the callback on the other replica).
 const workosTimeoutMs = 3000;
 
-function registerAuthRoutes(app, { storage, users, sessionStore, io, metrics, sessions, workos, publicOrigin }) {
+function registerAuthRoutes(app, { storage, users, sessionStore, realtime, metrics, sessions, workos, publicOrigin }) {
   const cookieSuffix = sessions.cookieSuffix;
 
   // Only a same-origin return path is accepted (the same rule as the login page's nextPath()).
@@ -190,7 +190,7 @@ function registerAuthRoutes(app, { storage, users, sessionStore, io, metrics, se
     let workosSessionId = null;
     if (token) {
       // C7: the session's real-time sockets are closed on every replica (through Redis when it is up).
-      io().in('session:' + sha256(token)).disconnectSockets(true);
+      realtime.disconnectSession(sha256(token));
       const deleted = await sessionStore.deleteByTokenHash(sha256(token));
       workosSessionId = deleted ? deleted.workosSessionId : null;
     }

@@ -419,6 +419,32 @@ below to 3e, plus one standing rule for 3b-3e.
 - **AC4 guard, option (a):** check only the prior files (`--diff-filter=DMRT`), added files allowed (item 4 above).
 - **An empty condition throws** a programming error (ends as 503, never 400), like an unknown field (P3-B).
 
+### 3c: edit-to-peer p95 before and after (P3-D2 real-time trigger)
+Measured with the existing `tests/api/realtime.test.js` (100 edits at the 100 ms cadence; `crossPeer` = a peer on
+the other replica, `nginxPeer` = a peer through nginx), on this machine, each block on one freshly built test stack,
+5 runs per block. Values are the p95 of each run, in ms.
+
+| Block | Code | crossPeer p95 | nginxPeer p95 |
+|---|---|---|---|
+| A (first, separate) | before (`6c55864`) | 5.1, 5.1, 5.5, 2.5, 2.4 | 3.7, 3.5, 5.5, 1.7, 2.4 |
+| B (first, separate) | after (3c) | 7.2, 6.4, 6.3, 6.3, 6.1 | 5.4, 4.9, 6.4, 4.8, 6.1 |
+| Round 1 (interleaved) | before | 7.3, 6.6, 6.5, 6.3, 6.9 | 5.3, 6.8, 6.7, 4.7, 6.9 |
+| Round 1 (interleaved) | after | 6.9, 7.0, 6.2, 6.1, 6.7 | 5.3, 7.2, 6.4, 4.7, 6.8 |
+| Round 2 (interleaved) | before | 7.5, 7.1, 6.9, 6.7, 6.5 | 5.6, 4.9, 6.7, 4.6, 6.4 |
+| Round 2 (interleaved) | after | 7.3, 6.7, 7.1, 6.3, 7.0 | 5.2, 6.5, 7.0, 4.9, 7.1 |
+
+Conclusion: the first two blocks, measured about 20 minutes apart, differed by 1-2 ms, but the interleaved rounds
+(before and after alternated on the same machine state) give the same median: crossPeer 6.8 ms before and 6.8 ms
+after (10 runs each), nginxPeer 6.0 ms before and 6.45 ms after. The difference between blocks A and B was machine
+state, not the extra handler hop, which is within run-to-run noise at this scale (budget: p95 < 500 ms). The P3-D2
+real-time revisit trigger ("the extra hop hurts performance") is not met.
+
+### 3c: Socket.IO wiring covered only by the Docker tests
+The in-memory gateway copies the gateway rules; the Socket.IO wiring itself (`src/adapters/socketio.js`) is tested
+only by the existing Docker tests. Docker mutation checks in 3c (api `realtime`, `realtime-auth`, `ui-realtime`):
+relaying an edit to the sender too (`io.to` instead of `socket.to`) failed 1 test; a handshake rejection without
+`data.code` failed 2; sending the ack before joining the room failed 6. 3e may add a small adapter-level test.
+
 ### Standing rule for 3b-3e: the api startup-timeout flake
 In the first full 3a run, two api tests (`crud.test.js` "a database failure returns 503 and the app still starts",
 `observability.test.js` "/healthz returns 503 within about a second...") timed out waiting 5 s for a spawned

@@ -1,0 +1,119 @@
+// In-memory implementation of RealtimeGateway (src/ports/realtime.js), for unit tests only (P3-D4; never
+// shipped). It calls the same handlers as src/adapters/socketio.js and moves messages between simulated
+// clients in the same way: an ack is required for join, "saved"-style broadcasts reach everyone in the
+// document, an accepted edit reaches everyone in the document except the sender.
+let nextId = 0;
+
+function createMemoryRealtime() {
+  let handlers = null;
+  const clients = new Map(); // id -> client
+  const broadcasts = []; // { docId, event, payload }
+  const disconnectedSessions = []; // token hashes
+  const disconnectedIds = [];
+
+  function view(client) {
+    return { userId: client.userId, tokenHash: client.tokenHash, inDoc: (docId) => client.docs.has(docId) };
+  }
+
+  function deliver(docId, event, payload, except) {
+    for (const client of clients.values()) {
+      if (client !== except && client.docs.has(docId)) {
+        client.received.push({ event, payload });
+      }
+    }
+  }
+
+  function remove(client) {
+    clients.delete(client.id);
+    client.connected = false;
+  }
+
+  const gateway = {
+    attach(_httpServer, h) {
+      handlers = h;
+    },
+
+    // A simulated client handshake: the request is { headers }. Resolves to a client, or to
+    // { rejected: code } when the handshake is refused.
+    async connect(request) {
+      const result = await handlers.authenticate(request);
+      if (!result.ok) {
+        return { rejected: result.code };
+      }
+      const client = {
+        id: 'mem-' + ++nextId,
+        userId: result.userId,
+        tokenHash: result.tokenHash,
+        docs: new Set(),
+        received: [],
+        connected: true,
+        // join without an ack function is ignored (no handler call), as in the Socket.IO adapter.
+        async join(msg, { ack = true } = {}) {
+          if (!ack) {
+            return undefined;
+          }
+          const answer = await handlers.onJoin(view(client), msg);
+          if (answer.ok) {
+            client.docs.add(msg.docId);
+          }
+          return answer;
+        },
+        edit(msg) {
+          const relay = handlers.onEdit(view(client), msg);
+          if (relay) {
+            deliver(relay.docId, 'edit', relay, client);
+          }
+          return relay;
+        }
+      };
+      clients.set(client.id, client);
+      return client;
+    },
+
+    broadcastToDoc(docId, event, payload) {
+      broadcasts.push({ docId, event, payload });
+      deliver(docId, event, payload, null);
+    },
+
+    disconnectSession(tokenHash) {
+      disconnectedSessions.push(tokenHash);
+      for (const client of [...clients.values()]) {
+        if (client.tokenHash === tokenHash) {
+          remove(client);
+        }
+      }
+    },
+
+    localConnections() {
+      return [...clients.values()].map((c) => ({ id: c.id, tokenHash: c.tokenHash }));
+    },
+
+    disconnectLocal(ids) {
+      for (const id of ids) {
+        const client = clients.get(id);
+        if (client) {
+          disconnectedIds.push(id);
+          remove(client);
+        }
+      }
+    },
+
+    connectionCount() {
+      return clients.size;
+    },
+
+    async close() {
+      for (const client of [...clients.values()]) {
+        remove(client);
+      }
+    },
+
+    // Test inspection.
+    broadcasts,
+    disconnectedSessions,
+    disconnectedIds
+  };
+  return gateway;
+}
+
+module.exports = { createMemoryRealtime };

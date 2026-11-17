@@ -17,7 +17,7 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   metrics  recordHttp, recordLogin, recordWorkosCall, countError, render (P3-D2 metrics API)
 //   storage  { ping(), close() } and the three repositories (src/ports/storage.js):
 //   documents, sessions, users
-//   io       TEMPORARY (3a): a function returning the Socket.IO server, until the RealtimeGateway of 3c
+//   realtime the RealtimeGateway (src/ports/realtime.js): "saved" and the logout disconnect
 //   clock    optional { now() } in milliseconds; defaults to Date.now
 //
 // Middleware pipeline (P3-D3), in this order:
@@ -29,7 +29,7 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   6 error mapper
 // Unknown paths keep Express's default 404.
 function createApp(deps) {
-  const { config, log, metrics, storage, documents, sessions: sessionStore, users, io } = deps;
+  const { config, log, metrics, storage, documents, sessions: sessionStore, users, realtime } = deps;
   const now = deps.clock ? () => deps.clock.now() : Date.now;
   const startedAt = now();
 
@@ -51,7 +51,7 @@ function createApp(deps) {
     storage,
     users,
     sessionStore,
-    io,
+    realtime,
     metrics,
     sessions,
     workos: config.workos,
@@ -61,7 +61,7 @@ function createApp(deps) {
   // Every document route needs a session, checked before any validation (C1). JSON bodies are parsed
   // after the session check, so a bad body never answers before the 401 of the status order.
   app.use('/api/docs', sessions.requireUser, requireJson, express.json());
-  registerDocRoutes(app, { documents, io });
+  registerDocRoutes(app, { documents, realtime });
 
   app.use(errorMapper({ log }));
   return app;

@@ -5,6 +5,8 @@ const crypto = require('node:crypto');
 const { createApp } = require('../../src/app');
 const { createLog } = require('../../src/log');
 const { createMemoryStorage, createFakeClock } = require('./memory-storage');
+const { createMemoryRealtime } = require('./memory-realtime');
+const { createRealtimeHandlers } = require('../../src/realtime/handlers');
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -24,24 +26,13 @@ function recordingMetrics() {
   };
 }
 
-// A recording stand-in for the Socket.IO server the routes still use until 3c.
-function recordingIo() {
-  const emitted = [];
-  const disconnected = [];
-  const io = {
-    to: (room) => ({ emit: (event, payload) => emitted.push({ room, event, payload }) }),
-    in: (room) => ({ disconnectSockets: () => disconnected.push(room) })
-  };
-  return { io, emitted, disconnected };
-}
-
 async function startApp() {
   const clock = createFakeClock();
   const storage = createMemoryStorage({ clock });
   const lines = [];
   const metrics = recordingMetrics();
   const log = createLog({ instance: 'unit', countError: metrics.countError, write: (l) => lines.push(JSON.parse(l)) });
-  const realtime = recordingIo();
+  const realtime = createMemoryRealtime();
   const app = createApp({
     config: {
       instance: 'unit',
@@ -56,12 +47,14 @@ async function startApp() {
     documents: storage.documents,
     sessions: storage.sessions,
     users: storage.users,
-    io: () => realtime.io,
+    realtime,
     clock
   });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
+  const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, documents: storage.documents, log });
+  realtime.attach(server, realtimeHandlers);
   const base = 'http://127.0.0.1:' + server.address().port;
 
   const call = async (method, urlPath, { headers = {}, body } = {}) => {
@@ -96,8 +89,10 @@ async function startApp() {
     clock,
     lines,
     metrics,
-    emitted: realtime.emitted,
-    disconnected: realtime.disconnected,
+    realtime,
+    realtimeHandlers,
+    emitted: realtime.broadcasts,
+    disconnected: realtime.disconnectedSessions,
     close: () => new Promise((r) => server.close(r))
   };
 }

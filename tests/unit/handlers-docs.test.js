@@ -72,7 +72,7 @@ test('PUT: a write bumps the version and emits "saved"; a stale version answers 
     assert.equal(res.json.content, 'v2');
     assert.equal(res.json.createdAt, doc.createdAt);
     assert.ok(res.json.updatedAt > doc.updatedAt);
-    assert.deepEqual(app.emitted, [{ room: 'doc:' + doc.id, event: 'saved', payload: { docId: doc.id, version: 2, hash: sha256('v2') } }]);
+    assert.deepEqual(app.emitted, [{ docId: doc.id, event: 'saved', payload: { docId: doc.id, version: 2, hash: sha256('v2') } }]);
     res = await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'late', version: 1 }) });
     assert.deepEqual([res.status, res.json], [409, { error: 'Version conflict', currentVersion: 2 }]);
     assert.equal(app.emitted.length, 1, 'no "saved" without a write');
@@ -194,7 +194,7 @@ test('logout: disconnects the session\'s sockets, deletes the session, clears th
     const res = await app.call('POST', '/api/auth/logout', { headers: json(alice.cookie), body: '{}' });
     assert.equal(res.status, 204, 'no WorkOS session behind this one: no logout URL');
     assert.match(res.headers.get('set-cookie'), /^sid=; HttpOnly; SameSite=Lax; Path=\/; Max-Age=0/);
-    assert.deepEqual(app.disconnected, ['session:' + sha256(alice.token)]);
+    assert.deepEqual(app.disconnected, [sha256(alice.token)]);
     assert.equal(await app.storage.sessions.findLive(sha256(alice.token)), null);
     assert.equal((await app.call('GET', '/api/auth/me', { headers: { cookie: alice.cookie } })).status, 401);
   } finally {
