@@ -12,7 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + Phase 1 + Phase 2 (including 2e) + Phase 3 (2026-11-17), approved by the Software Architect on 2026-11-17 (3e).** It replaces the Phase 2 as-built diagram (approved 2026-11-16, P2-S13 F2; kept in git history, commit `296990d`). It was checked against the code (`server.js`, every `require` in `src/`, and `nginx/`, `docker-compose.yml`, `monitoring/`, `db/`, `public/`, `scripts/`, which are unchanged since `296990d`; only the `Dockerfile` changed: `COPY src ./src`), not copied from the Phase 3 target. Rendered with Mermaid 10.9.1 (29 nodes, 37 edges).
+**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. Parses and renders with Mermaid 10.9.1 (34 nodes, 45 edges; the target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`).
 
 ```mermaid
 flowchart TB
@@ -20,113 +20,146 @@ flowchart TB
   operator([Operator])
 
   subgraph PRES["Presentation layer: browser"]
-    login["login.html<br/>Sign in or create an account<br/>Continue with Google<br/>error reasons from the callback"]
-    idx["index.html<br/>own documents list + create<br/>log out: go to logoutUrl"]
-    doc["doc.html<br/>textarea editor, 1 s autosave<br/>409 banner, draft on every input<br/>Socket.IO client, rules R1-R6<br/>503: quiet retrying status"]
+    login["login.html<br/>Sign in or create an account<br/>Continue with Google"]
+    idx["index.html<br/>documents list (own + shared, from the API)<br/>create, log out"]
+    doc["doc.html<br/>editor, 1 s autosave, rules R1-R6<br/>+ R6b re-read on restored: true<br/>+ R7 403 / R8 404 banners, text kept<br/>+ R9 Viewer read-only via access/me"]
+    share["share.html<br/>owner: access list, grant,<br/>change level, remove"]
+    hist["history.html<br/>Owner, Editor: revisions,<br/>view, restore (version seen)"]
   end
 
   subgraph EXT["External identity (SaaS, HTTPS)"]
-    workos["WorkOS AuthKit<br/>hosted sign-in and sign-up page<br/>users, passwords, WorkOS session"]
-    google["Google OAuth<br/>staging: WorkOS shared credentials"]
+    workos["WorkOS AuthKit<br/>hosted sign-in page, users"]
+    google["Google OAuth"]
   end
 
   subgraph EDGE["Edge layer: Docker Compose, one host"]
-    nginx["nginx 1.27<br/>reverse proxy, passive failover<br/>/socket.io/ WebSocket upgrade<br/>rate limit: /api/auth/login, /callback<br/>/metrics/prometheus: 404"]
+    nginx["nginx 1.27<br/>reverse proxy, passive failover, WebSocket<br/>rate limits: login, callback<br/>+ PUT /api/docs/*/access: 10/min per session (429)"]
   end
 
   subgraph APP["Application: app1 + app2 (same image, Node 22, stateless)"]
-    root["server.js: composition root<br/>config read once, exit 1 if invalid<br/>builds adapters, createApp(deps)<br/>attach real-time, listen<br/>SIGTERM: real-time, storage, exit"]
-    subgraph WEB["Web layer: src/app.js, src/http, src/realtime (no library imports except Express)"]
-      mw["Middleware pipeline<br/>1 request ID, X-Request-Id (C15)<br/>2 access log + timing + metrics<br/>3 static files<br/>4 session check, JSON-only, body parser<br/>5 routes  6 error mapper"]
-      routes["Route handlers<br/>/api/docs, /api/auth/*, /healthz, /metrics<br/>throw typed errors; ownership conditions here"]
-      rth["Real-time handlers<br/>handshake, join, edit, 60 s sweep"]
+    root["server.js: composition root<br/>builds adapters, createApp(deps)<br/>60 s sweep timer"]
+    subgraph WEB["Web layer: src/app.js, src/http, src/realtime"]
+      mw["Middleware pipeline 1-6<br/>6 error mapper: + DomainError code<br/>to 404 / 403 / 400 / 409 / 503 / 500"]
+      routes["Route handlers: load, build Document,<br/>ask the domain, write (no permission rule)<br/>+ access, access/me, revisions, restore"]
+      rth["Real-time handlers<br/>join asks the domain, edit right stored<br/>Viewer edits dropped<br/>sweep: sessions + access (one lookup)"]
     end
-    subgraph PORTS["Abstraction layer: src/ports (interfaces, JSDoc)"]
-      repo["Document / Session / User<br/>Repository + ping, close<br/>(equality conditions)"]
-      gw["RealtimeGateway"]
+    subgraph DOM["Domain layer: src/domain (no imports outside, no globals)"]
+      dagg["Document aggregate (root)<br/>title, content, version, owner,<br/>grants (max 50), revision summary<br/>can(), save, share, unshare, leave,<br/>restore, delete, toRecord"]
+      ragg["Revision aggregate<br/>append-only, (document, number)"]
+      dvo["Title, AccessLevel (value objects)<br/>7 domain events (pullEvents, not consumed)<br/>DomainError (13 codes)"]
+    end
+    subgraph PORTS["Abstraction layer: src/ports (plain data)"]
+      repo["Document / Revision / Session / User<br/>repositories: load, saveContent,<br/>changeAccess, listForUser, levelsFor, ..."]
+      gw["RealtimeGateway<br/>+ disconnectFromDoc"]
       idp["IdentityProvider"]
     end
     subgraph ADP["Adapters: src/adapters (the only library imports)"]
-      pga["postgres.js<br/>pg Pool, max 10<br/>driver errors to 503 type"]
-      sio["socketio.js<br/>Socket.IO, websocket only<br/>rooms per document and session"]
-      rfo["redis-fanout.js<br/>redis + redis-adapter<br/>soft dependency, hardening"]
-      wos["workos.js<br/>fetch, 3 s timeout"]
-      pma["prometheus.js<br/>prom-client (module, no seam)"]
+      pga["postgres.js<br/>pg Pool, max 20 per replica<br/>one-statement save (CTE)<br/>grant changes: FOR UPDATE"]
+      sio["socketio.js<br/>rooms per document, document + user,<br/>and session; lower-case document ids"]
+      rfo["redis-fanout.js<br/>soft dependency"]
+      wos["workos.js"]
+      pma["prometheus.js<br/>+ doc_save_conflicts_total{shared}<br/>+ db_pool_waiting"]
     end
   end
 
   subgraph DATA["Data layer"]
-    pg[("PostgreSQL 16<br/>documents + owner_id, version<br/>users + workos_user_id, no passwords<br/>sessions + workos_session_id<br/>named volume pgdata")]
-    redis[("Redis 7<br/>pub/sub only, no persistence<br/>soft dependency")]
+    pg[("PostgreSQL 16<br/>documents + title CHECK, summary columns<br/>+ document_access, + revisions<br/>users, sessions")]
+    redis[("Redis 7<br/>pub/sub only")]
   end
 
   subgraph OPS["Operations"]
-    schema["schema (one-shot)<br/>numbered SQL migrations 001-004<br/>advisory lock"]
-    backup["backup<br/>hourly pg_dump, no session rows<br/>24 hourly + 7 daily"]
-    wipe["wipe-data.sh (one-off, by hand)<br/>checked dump, then empty tables"]
-    dumps[/"BACKUP_DIR<br/>host bind mount<br/>hourly, daily, manual"/]
-    prom["Prometheus<br/>scrape every 15 s<br/>HighErrorRate, ReplicaDown,<br/>RealtimeFanoutDegraded"]
-    am["Alertmanager<br/>no notification channel"]
-    graf["Grafana<br/>read-only, provisioned dashboard"]
+    schema["schema (one-shot)<br/>migrations 001-005<br/>005: title pre-check, backfill"]
+    backup["backup<br/>hourly pg_dump, 24 hourly + 7 daily"]
+    wipe["wipe-data.sh<br/>+ document_access, revisions"]
+    dumps[/"BACKUP_DIR"/]
+    prom["Prometheus + alerts"]
+    am["Alertmanager"]
+    graf["Grafana"]
   end
 
   user --> login
   user --> idx
   user --> doc
-  user -- "HTTPS: hosted sign-in (browser redirect)" --> workos
-  workos -- "OAuth 2.0 redirect" --> google
-  login -- "HTTP: /api/auth/login, /callback" --> nginx
-  idx -- "HTTP + cookie: /api/docs, logout" --> nginx
-  doc -- "HTTP + cookie: /api/docs/:id<br/>WebSocket + cookie: join, edit, saved" --> nginx
+  user --> share
+  user --> hist
+  user -- "HTTPS: hosted sign-in" --> workos
+  workos -- "OAuth 2.0" --> google
+  login -- "HTTP: /api/auth/*" --> nginx
+  idx -- "HTTP + cookie: /api/docs" --> nginx
+  doc -- "HTTP + cookie: /api/docs/:id, access/me<br/>WebSocket: join, edit, saved (+ restored)" --> nginx
+  share -- "HTTP + cookie: /api/docs/:id/access" --> nginx
+  hist -- "HTTP + cookie: /revisions, /restore" --> nginx
   nginx -- "HTTP, load-balanced" --> mw
   nginx -- "WebSocket, load-balanced" --> sio
   root -- "createApp(deps)" --> mw
   mw --> routes
-  routes --> repo
-  routes -- "saved, disconnect session" --> gw
-  routes -- "sign-in and logout URLs, code exchange" --> idp
+  routes -- "build, ask, write back" --> dagg
+  rth -- "build, canRead, canEdit" --> dagg
+  rth -- "sweep: edit right of a level" --> dvo
+  mw -- "maps DomainError codes" --> dvo
+  dagg -- "creates" --> ragg
+  dagg --> dvo
+  routes -- "plain data" --> repo
+  routes -- "saved, disconnectFromDoc" --> gw
+  routes --> idp
   sio -- "events" --> rth
-  rth --> repo
+  rth -- "plain data" --> repo
   repo -. "implemented by" .-> pga
   gw -. "implemented by" .-> sio
   idp -. "implemented by" .-> wos
-  sio -- "Socket.IO adapter" --> rfo
-  mw -- "HTTP and login metrics" --> pma
-  wos -- "WorkOS call metric" --> pma
+  sio -- "Socket.IO adapter: rooms, disconnects" --> rfo
+  mw -- "metrics" --> pma
   pga -- "SQL" --> pg
-  rfo -- "pub/sub per document room" --> redis
-  wos -- "HTTPS API: code exchange" --> workos
+  rfo -- "pub/sub" --> redis
+  wos -- "HTTPS API" --> workos
   schema -- "SQL DDL at start" --> pg
   backup -- "pg_dump" --> pg
-  backup -- "writes dump files" --> dumps
+  backup --> dumps
   wipe -- "pg_dump, then TRUNCATE" --> pg
-  wipe -- "writes manual dump" --> dumps
+  wipe --> dumps
   operator -- "runs once" --> wipe
-  prom -- "HTTP scrape /metrics/prometheus<br/>internal network, each replica" --> mw
-  prom -- "firing alerts" --> am
+  prom -- "scrape /metrics/prometheus" --> mw
+  prom --> am
   graf -- "PromQL" --> prom
-  operator -- "browser, 127.0.0.1 only" --> graf
-  operator -- "browser, 127.0.0.1 only" --> am
+  operator -- "127.0.0.1 only" --> graf
 
   classDef p0 fill:#e8f0fe,stroke:#4a6fa5,color:#000
   classDef p1 fill:#e6f4ea,stroke:#3b7d4f,color:#000
   classDef p2 fill:#fde8d7,stroke:#c0612b,color:#000
   classDef p2e fill:#efe4fb,stroke:#6b3fa0,color:#000
   classDef p3 fill:#d9f2ef,stroke:#00796b,stroke-width:2px,color:#000
-  class idx,doc p0
-  class nginx,pg,schema,backup,dumps p1
+  classDef p4 fill:#fde2e2,stroke:#b3261e,stroke-width:3px,color:#000
+  classDef p0c fill:#e8f0fe,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  classDef p1c fill:#e6f4ea,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  classDef p2ec fill:#efe4fb,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  classDef p3c fill:#d9f2ef,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  class idx p0
   class login,redis,prom,am,graf,operator p2
-  class workos,google,wipe p2e
-  class root,mw,routes,rth,repo,gw,idp,pga,sio,rfo,wos,pma p3
+  class workos,google p2e
+  class backup,dumps p1
+  class wos,idp,rfo p3
+  class share,hist,dagg,ragg,dvo p4
+  class doc p0c
+  class nginx,pg,schema p1c
+  class wipe p2ec
+  class root,mw,routes,rth,repo,gw,pga,sio,pma p3c
 ```
 
 **Legend:**
-- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, **teal new in Phase 3**.
+- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, **red new in Phase 4**. **Red dashed border on an earlier fill = changed in Phase 4** (what changed is the "+" line in the node).
 - Dotted arrows "implemented by" = an interface (`src/ports/`) and its production adapter (`src/adapters/`, P3-D2). Solid arrows = calls or protocols.
-- The earlier "changed in" dashed borders (Phase 2 and 2e) are dropped to keep the board readable; they are in git history.
-- Inside the application box, one subgraph per layer folder (P3-D6). The two replicas run the same image and are drawn once; nginx balances between them and Prometheus scrapes each one directly on the internal network.
-- Differences from the Phase 3 planned target (Phase 3 section): the outer layers keep the detail of the Phase 2 as-built diagram (unchanged components); the WorkOS adapter also feeds the metrics module (`workos_request_duration_seconds`); `redis-fanout.js` is built by the composition root and plugged into `socketio.js` as its Socket.IO adapter; the real-time handlers include the 60 s sweep; the repositories also offer `ping` and `close`.
-- Not shown: the in-memory implementations, contract tests and test helpers (`tests/`, never shipped); the cross-cutting files `src/errors.js`, `src/log.js`, `src/ids.js`; `scripts/init-schema.js` (keeps its own `pg`, P3-D1); the `/_replica/app1|app2` test paths in nginx; the test-only Compose file (`tests/compose.test.yml`: the fake WorkOS and Prometheus's DNS search domain, P2-S11); the Phase 0 JSON files in `data/` (unused).
+- The domain is called by the web layer only (routes, real-time handlers, and the error mapper for `DomainError` codes); ports and adapters never import it (P4-D7a, P4-D7b 7b-1). Handlers never pull domain events (P4-D6 6d); only the domain unit tests do.
+- `index.html` is drawn unchanged: its code did not change; the list it shows now includes shared documents because `GET /api/docs` does (P4-D7c 7c-1).
+- **Differences from the approved Phase 4 target (`phase4-plan.md` section 6), all approved during the sub-phases:**
+  - Domain API: `Document.create({ id, title, creatorId, now })` and a read-only `toRecord()`, so `src/http/` never names the owner field (4c review A).
+  - Storage port: `levelsFor` added for the sweep's one access lookup (4d point 3); `poolWaiting()` for the gauge (4b point 5); every owner-conditioned Phase 3 method removed (`list(where)`, `updateWhere`, `deleteWhere` in 4c; `findOne` in 4d).
+  - Real time: a room per document and user (`doc:<id>:user:<userId>`) for one user's disconnect, joined before the access check; one canonical lower-case document id for rooms, rights and relays; the edit right comes back from `onJoin` and is stored by the gateway, which still acks exactly `{ ok: true }` (4d points 1, 2 and review 1, 2).
+  - The real-time handlers use the domain's `AccessLevel` in the sweep (the edit right of a level), an edge the target did not draw.
+  - `saved` with `restored: true` is sent by the restore route, built in 4c instead of 4d (4c point 5).
+  - Client: R9 asks `access/me` after the Phase 2 load steps and before joining (frozen draft test); `history.html` restores with the version it read when opened (P4-D4 4b; 4d review 3).
+  - Error handling: a join on a stored row that breaks an invariant answers `not_found` (kind `invariant`); `app_errors_total{kind="invariant"}` appears on its first occurrence only (4c point 4).
+  - nginx: the share limit also covers the `/_replica` paths.
+- Not shown (as before): in-memory implementations, contract tests, test helpers and guards (`tests/`, never shipped); cross-cutting `src/errors.js`, `src/log.js`, `src/ids.js`; `scripts/init-schema.js`; the `/_replica` test paths; `tests/compose.test.yml`.
 
 ---
 
@@ -2334,7 +2367,7 @@ flowchart TB
 
 # Phase 4: Domain layer (business rules, sharing, revision history, domain events)
 
-**Status: Phase 4 plan approved (2026-11-19); implementation not started.** All ten decisions below (P4-D1 to P4-D7d) are final; the approved target diagram, test plan and sub-phases 4a-4e are in `phase4-plan.md` sections 6-8; the input for the implementation session is `phase4-handoff.md`. The cumulative diagram at the top of this file stays the Phase 3 as-built until Phase 4's as-built replaces it in 4e. Plan and option analysis: `phase4-plan.md` (three independent perspectives: A product and collaboration, B domain purity and testability, C minimalism and performance). Decision order approved: P4-D1 language, P4-D2 entities and value objects, P4-D3 permission model, P4-D4 versioning and conflict, P4-D5 aggregate boundaries, P4-D6 domain events, then P4-D7a domain folder and import rule, P4-D7b storage port and schema 005, P4-D7c routes, contract changes and UI, P4-D7d prior tests and the AC4 guard.
+**Status: Phase 4 plan approved (2026-11-19); implemented in sub-phases 4a-4e (4a `007fa97`, 4b `eb7c3fc`, 4c `c4ae91a`, 4d `a8518d7`, 4e the verification commit); the as-built diagram at the top of this file was approved on 2026-11-20 and lists the differences from the target; results, known gaps and the as-built contracts: `phase4-summary.md`.** All ten decisions below (P4-D1 to P4-D7d) are final; the approved target diagram, test plan and sub-phases 4a-4e are in `phase4-plan.md` sections 6-8; the input for the implementation session is `phase4-handoff.md`. Plan and option analysis: `phase4-plan.md` (three independent perspectives: A product and collaboration, B domain purity and testability, C minimalism and performance). Decision order approved: P4-D1 language, P4-D2 entities and value objects, P4-D3 permission model, P4-D4 versioning and conflict, P4-D5 aggregate boundaries, P4-D6 domain events, then P4-D7a domain folder and import rule, P4-D7b storage port and schema 005, P4-D7c routes, contract changes and UI, P4-D7d prior tests and the AC4 guard.
 - Fields marked **DRAFT** are not final until the architect confirms they can explain them.
 - In Phase 4 documents, FRn/NFRn/ACn mean Phase 4 ids; earlier ids carry their prefix (P2-, P3-).
 
@@ -2610,6 +2643,12 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - grant changes become frequent (lock waits appear): move to `access_rev`;
   - a requirement for a strict revoke appears (compliance): close the save window with `access_rev`;
   - the collaborator cap is raised well above 50: the full load grows with it.
+- **Amendment (2026-11-20, approved by the architect in the 4e review): how the "roughly doubles" trigger is measured.** The text above is unchanged; this note says how its first trigger is checked.
+  - **Choice:** the "write p95 roughly doubles" check is measured only with **same-session paired runs**: alternating A/B, 3 + 3, with A = the commit before the change and B = the commit after it, using the frozen load test's 60 s `writeLatencyMs.p95` at 100 and 400 writes/s; the median of each side is compared (B / A). A number stored from an earlier session is not used for this trigger.
+  - **Why:** the absolute baseline drifts between sessions by more than the effect we want to see: the same 4a code (`007fa97`) measured 11.1 ms at 400 writes/s in its 4a session (`phase4-plan.md` 5.1) and 6.6 ms in the 4e session. A trigger against a stored number can therefore fire or miss by chance; in 4c it said 0.94x while the paired runs in 4e showed 1.59x. Pairing in one session cancels the drift, because both sides see the same machine state.
+  - **Considered:** (a) compare against a stored baseline number, as first measured in 4a and used in 4c: one measurement session per check, but drift between sessions decides the result; (b) same-session paired runs (chosen): drift cancels, at the cost of running both commits.
+  - **Tradeoff:** about 36 minutes per check (six load-group runs of about 6 minutes each), accepted because the check runs only at phase boundaries; it also needs the earlier commit to still build and deploy.
+  - **Revisit when (confirmed by the architect, 2026-11-20):** the check must run more often than at phase boundaries (for example on every change), so 36 minutes no longer fits; or the measurement moves to a machine where drift between sessions is shown to be well below the effect being checked, so a stored baseline becomes reliable again.
 
 ## P4-D6. Domain events
 

@@ -1,8 +1,8 @@
 # Phase 4 handoff (input for the implementation session)
 
-Updated 2026-11-19, at the end of sub-phase **4d** (first written at the end of the Phase 4 PLAN session; updated after 4a, 4b and 4c). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **The plan is approved; 4a (`007fa97`), 4b (`eb7c3fc`) and 4c (`c4ae91a`) are committed; 4d is done and staged (committed once the architect authorizes it). The next step is sub-phase 4e (its short plan was brought with the 4d report).**
+Updated 2026-11-20, at the end of sub-phase **4e** (first written at the end of the Phase 4 PLAN session; updated after each sub-phase). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **Phase 4 is done: 4a (`007fa97`), 4b (`eb7c3fc`), 4c (`c4ae91a`) and 4d (`a8518d7`) are committed; 4e is staged and committed once the architect authorizes it. The as-built diagram is approved (2026-11-20). The input for Phase 5 is `phase4-summary.md` with `architecture-decisions.md`; this file keeps the sub-phase history.**
 
-Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, 4b is `eb7c3fc`, 4c is `c4ae91a`, and 4d is the next commit.
+Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, 4b is `eb7c3fc`, 4c is `c4ae91a`, 4d is `a8518d7`, and 4e is the next commit.
 
 ## 1. Where everything is (read in this order)
 1. **`architecture-decisions.md`, Phase 4 section** (`# Phase 4: Domain layer ...`): the ten final decisions P4-D1 to P4-D7d in the 5-field format. Dated amendment notes: P4-D4 4c and P4-D7c (from P4-D7d 7d-6, 7d-7), and **P4-D7a 7a-3** (four more banned globals, from the 4a review). These records are the source of truth; where this file and a record differ, the record wins.
@@ -16,7 +16,7 @@ Working rules: `HowToWork.md` (read in full first; it is not committed). Git bas
 | **4b** | migration 005; `src/ports/storage.js`; `postgres.js` (load, one-statement CTE save, `changeAccess` with `FOR UPDATE`, `listForUser`, revisions, `findByEmail`, `create`, `delete`, `listAccess`, pool 20, `db_pool_waiting`); in-memory fake; contract tests (including the shared title case table `tests/contract/title-cases.js` against Postgres); `scripts/wipe-data.sh`; README runbook and pool formula | **done** (details settled: `phase4-plan.md` 8.2) |
 | **4c** | handlers call the domain; `route()` and the error mapper for `DomainError`; new routes; 403 / domain-rule 400 / invariant 500; `doc_save_conflicts_total`; nginx share rate limit; check (4) of `domain-boundary.test.js` for `src/http/`; **restore order (section 4)** | **done** (details: `phase4-plan.md` 8.3) |
 | **4d** | join and edit via the domain; `disconnectFromDoc`; sweep access re-check; restore `saved` with `restored: true`; `doc.html` R6b, R7-R9; `share.html`, `history.html`; check (4) for `src/realtime/` | **done** (details: `phase4-plan.md` 8.4) |
-| **4e** | full run and per-group timing; write p95 before/after (same method as section 5); mutation-check list; raise the floors; as-built diagram for approval; then `phase4-summary.md` | **next** |
+| **4e** | full run and per-group timing; write p95 before/after (paired); mutation-check list; raise the floors; as-built diagram for approval; then `phase4-summary.md` | **done** (section 10) |
 
 ## 3. What 4a built
 - **`src/domain/`** (relative imports only, no banned globals): `errors.js` (`DomainError`, 13 codes = the P4-D7c 7c-3 table plus the 4a points), `title.js` (`Title.of` for create, `Title.fromStored` for load; `TITLE_TRIM_CHARS` written out; 200 code points), `access-level.js` (the P4-D3 rights table; `grantable`), `revision.js` (immutable, validates itself; `MAX_VERSION`), `events.js` (seven frozen event factories), `document.js` (the aggregate: one constructor for `create` and `load`; any invariant failure is `invalid_stored_state`; `levelOf`, `can` and shortcuts, `assertCan` (404 then 403), `save`, `restore`, `share`, `unshare`, `leave`, `delete`, `pullEvents`).
@@ -58,8 +58,19 @@ Contract or interface changes beyond what the records say, and any change to a f
 - Dev database (read-only count, 2026-11-19): 1 document, no title over 200.
 - Test stack: the session sweep runs every 2 s (`tests/helpers/compose.js:34`); production 60 s (`server.js:26`, scheduled at `server.js:92`).
 
-## 8. What is next: 4b
-Bring the 4b short plan: migration 005 (pre-check with the shared title expression, `document_access`, `revisions`, the summary columns, backfill for `version > 1`); the plain-data port in `src/ports/storage.js` (P4-D7b 7b-1 methods, the `load` state shape in section 3); the one-statement CTE `saveContent` and `changeAccess` under `FOR UPDATE`; pool 20 and `db_pool_waiting`; the in-memory fake; the contract tests (409 leaves no revision; two concurrent shares at 49 collaborators, exactly one wins; list equals `canRead`; the title case table on Postgres); `wipe-data.sh`; the README runbook and pool formula; and the old-claim -> new-test mapping for `documents.contract.js` and `memory-storage.js`.
+## 8. What is next: Phase 5
+Phase 4 is finished; do not re-plan it. A fresh Phase 5 session starts from `phase4-summary.md` (section 6: what Phase 5 must keep stable; section 5: known gaps) and `architecture-decisions.md`. Open points for the start of Phase 5:
+- **P3-A revisit is due** (its trigger: the start of Phase 5, or a full run past about 25 min; the last run took 23.7 min).
+- **Freeze the Phase 4 test files at a new baseline** (the Phase 4 commit), as Phase 3 did with `d651e63`; a Phase 5 decision.
+- **Measure before/after only with paired runs in one session** (lesson from 4e, `phase4-plan.md` 5.1).
 
 ## 9. Not Phase 4 work (unless the architect says so)
 TLS and our own Google OAuth client before go-live; open risk P2-E8 (WorkOS-side deletions reach our sessions only through the README runbook); `scripts/workos-hash.js` and the historical hash-import staging check are kept until the architect decides; the known Phase 3 gaps in `phase3-summary.md` section 5 (the runner gap is now handled by P4-D7d 7d-5).
+
+## 10. What 4e did
+- **Write p95, paired** (one session, alternating A/B, three each; A = `007fa97`, B = `a8518d7`): 100/s 7.6 -> 9.3 ms (1.22x), 400/s 6.6 -> 10.5 ms (1.59x). Under P4-D5's "roughly doubles" trigger; accepted by the architect (2026-11-20). Details and the method lesson in `phase4-plan.md` 5.1.
+- **Count floors raised** to unit 134, docs 2, api 99, load 3, stack 38.
+- **Final full run** (`DEPLOY_SOURCE=worktree npm test`, exit 0): unit 0.6 s, docs 0.1 s, api 71.4 s, load 350.0 s, stack 981.3 s; about 1423 s (23.7 min).
+- **As-built diagram** checked against the code at `a8518d7`, rendered with Mermaid 10.9.1 (34 nodes, 45 edges), approved 2026-11-20.
+- **Mutation checks:** 116 over Phase 4 (4a 37, 4b 33, 4c 17, 4d 29), listed in `phase4-summary.md` section 4. 4e changed no running code, so it added none.
+- **`phase4-summary.md`** written after the diagram approval (Sequential Pipeline).

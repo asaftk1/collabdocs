@@ -201,6 +201,16 @@ Method: the frozen load test (`tests/load/load.test.js`, its own stack, load gen
   | 400 writes/s, 60 s p95 | 10.6 ms | 10.4 ms | 10.4 ms | **10.4 ms** | 0.94x (11.1 ms) |
 
   Below 1.5x at both rates, so no paired runs (rule above). The extra read per PUT is not visible at these rates on this machine; the pool went from 10 to 20 in 4b. P4-D5's "roughly doubles" trigger is not near.
+- **4e result: the final paired runs (2026-11-19, one session, alternating A/B/A/B/A/B; A = the 4a commit `007fa97` with the Phase 3 handlers, B = the as-built code at `a8518d7`; 60 s `writeLatencyMs.p95`):**
+
+  | Rate | A runs | B runs | Median A | Median B | **B / A** |
+  |---|---|---|---|---|---|
+  | 100 writes/s | 9.4, 7.6, 7.6 ms | 9.3, 9.4, 9.3 ms | 7.6 ms | 9.3 ms | **1.22x** |
+  | 400 writes/s | 6.6, 6.7, 6.6 ms | 10.2, 10.7, 10.5 ms | 6.6 ms | 10.5 ms | **1.59x** |
+
+  - **P4-D5's "roughly doubles" trigger (5b-2) has not fired** (1.22x and 1.59x, both under 2x; all runs far under the 200 ms limit).
+  - **The cost is real at 400/s:** about +60% write p95 (+3.9 ms); at 100/s it is +1.7 ms. The cause is likely the read before every PUT (P4-D5 5b-1); not measured on its own.
+  - **Lesson about method:** the 4c comparison against the 5.1 baseline said 0.94x, because the 4a code measured 11.1 ms (400/s) in the 5.1 session and 6.6 ms in this one: drift between sessions is larger than the Phase 4 effect. Only the same-session paired runs measure the change; the 4c rule ("paired runs only at 1.5x or more against 5.1") would have missed it. Future before/after measurements should always be paired.
 
 ## 4b. Decision 2 (FINAL 2026-11-19: recorded as P4-D2 in `architecture-decisions.md`)
 
@@ -480,6 +490,7 @@ Details inside the existing decisions (not new decisions). 4e writes the respons
    - **`saved` with `restored: true` is sent by the 4c restore route** (the AC5 test needs it); only the client's R6b reaction stays in 4d.
 6. **p95 in 4c:** the load group of the 4c full run is run 1; the load group runs twice more (three values), method of section 5.1.
 7. **Approved in the 4c review:** (A) the domain API `Document.create({ id, title, creatorId, now })` and the read-only `Document#toRecord()`, so `src/http/` never names the owner field (check (4)); (B) the Phase 3 storage claim "a version past the integer limit is a storage error, and nothing changes" is **retired**: no port method can raise the stored version past the limit; its meaning is proven by the domain's `limit_reached` test and the PUT-at-2147483647 handler test; (C) the 400 "Invalid user id". The AC5 api test's 61 s wait is accepted (the 1-minute floor is a fixed constant, P4-D4).
+8. **The share limit also covers the `/_replica` paths** (`PUT /_replica/app1|app2/api/docs/*/access`), so the per-replica paths are not a way around P4-D7c 7c-5, the same reason as the auth limit (P2-D2b). It was in the 4c plan (section 3, "Metrics and nginx", in the 4b report) that the architect approved on 2026-11-19; recorded here for traceability on 2026-11-20.
 
 ### 8.4 Sub-phase 4d: details settled by the architect (2026-11-19)
 Details inside the existing decisions (not new decisions):
@@ -490,7 +501,7 @@ Details inside the existing decisions (not new decisions):
 5. **A disconnect closes the whole socket**, including any other document it joined (accepted; one editor page uses one socket for one document).
 6. **AC4 is deterministic:** live co-editing is shown by R1 deltas in both directions through nginx across both replicas; the collision is two PUTs on the same base version (one 200, one 409), not two saves timed inside one save window.
 - **Facts from the implementation:** `findOne` is removed (the last owner-conditioned method); a join on a stored row that breaks an invariant answers `not_found` and is logged as `kind="invariant"` (the page works without real-time; its GET answers the 500); R9's `access/me` runs after the Phase 2 load steps (draft offer, draft keep-alive) and before joining, because the frozen draft test pins that load order; the disconnect calls are made after the storage write succeeds (level change of an existing member only, removal that removed a grant, leave, delete).
-- **Fixed after the 4d review (pending the architect's confirmation in the 4d report):** (1) one canonical, lower-case document id for rooms, stored rights and the relay, and the sweep matches `levelsFor` rows by position (an upper-case URL id had made disconnects miss and the Postgres sweep disconnect legitimate editors); (2) a socket joins its per-user room before the access check and is not added if it closed meanwhile, so an access change landing during a join still reaches it (left: a delete landing exactly in that window is caught by the next sweep); (3) `history.html` restores with the version read when the page was opened (P4-D4 4b), not one read just before the restore.
+- **Fixed after the 4d review (approved by the architect, 2026-11-19, in the 4d review):** (1) one canonical, lower-case document id for rooms, stored rights and the relay, and the sweep matches `levelsFor` rows by position (an upper-case URL id had made disconnects miss and the Postgres sweep disconnect legitimate editors); (2) a socket joins its per-user room before the access check and is not added if it closed meanwhile, so an access change landing during a join still reaches it (left: a delete landing exactly in that window is caught by the next sweep); (3) `history.html` restores with the version read when the page was opened (P4-D4 4b), not one read just before the restore.
 
 Orchestration (AI Agentic Coding patterns): each sub-phase is a Plan-then-Execute loop; after implementation, an independent reviewer (a fresh agent given only the code and the decision records, not my conclusions) checks the diff against the records before the diff goes to the architect; 4e uses a Sequential Pipeline (as-built diagram approved first, then the summary). Not parallelised: 4b-4d touch overlapping handler and test files, and each needs the architect's approval in turn.
 
