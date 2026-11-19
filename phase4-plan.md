@@ -177,6 +177,20 @@ Run on 2026-11-19 at `d651e63` (committed state, plain `npm test`, test stacks o
 
 Slowest stack tests: AC7 Postgres stopped / `HighErrorRate` 126 s, nginx login rate limit 72 s, `ReplicaDown` 38 s, hung replica 37 s, clean checkout 34 s; most others 25-33 s each (each restarts or recreates containers). P3-A's trigger ("past about 20 min") is at the line, not past it; load + stack are 97% of the time.
 
+### 5.1 Write p95 baseline (measured in 4a, 2026-11-19; no handler changed)
+Method: the frozen load test (`tests/load/load.test.js`, its own stack, load generator on the same machine), three runs of the load group: run 1 inside the 4a full run, runs 2 and 3 alone (`npm run test:load`). The figure used is **`writeLatencyMs.p95` over the whole 60 s measured window** (6,000 writes at 100/s, 24,000 at 400/s); the 10 s window figures are kept for reference only.
+
+| Rate | Run 1 | Run 2 | Run 3 | **Median** | Range |
+|---|---|---|---|---|---|
+| 100 writes/s, 60 s p95 | 9.2 ms | 10.3 ms | 10.0 ms | **10.0 ms** | 9.2-10.3 ms |
+| 400 writes/s, 60 s p95 | 14.3 ms | 10.9 ms | 11.1 ms | **11.1 ms** | 10.9-14.3 ms |
+| 100/s, first 10 s / last 10 s | 10.7 / 7.3 | 10.9 / 10.3 | 9.8 / 10.0 | 10.7 / 10.0 | 9.8-10.9 / 7.3-10.3 |
+| 400/s, first 10 s / last 10 s | 13.4 / 10.6 | 10.8 / 10.9 | 10.6 / 10.8 | 10.8 / 10.8 | 10.6-13.4 / 10.6-10.9 |
+
+- All runs passed (limit 200 ms); no 409, no 5xx.
+- **Noise:** one run can sit up to about 1.3x above the median (14.3 vs 11.1 ms at 400/s); the 10 s windows spread up to about 1.5x (7.3-10.9 ms). The earlier handoff figure (6.1 / 7.2 ms, rate not stated, measured on another day) is about 40% below every run here, so the machine's state between days moves the number by more than the noise within a session.
+- **The 4c comparison uses the same method** (three runs, median of the 60 s `writeLatencyMs.p95` per rate). P4-D5's "roughly doubles" trigger is judged on those medians, never on one run or a 10 s window.
+
 ## 4b. Decision 2 (FINAL 2026-11-19: recorded as P4-D2 in `architecture-decisions.md`)
 
 ### Architect's points before the record
@@ -413,9 +427,23 @@ Order follows the dependencies (domain -> storage -> HTTP -> real-time and clien
 |---|---|---|---|---|
 | **4a Domain and guards** | `src/domain/` (6 files); domain unit tests; `domain-boundary.test.js`; `phase3-tests-unchanged.test.js` with the allow-list; count floors in `tests/run.js` + `tests/test-counts.json`. No wiring: nothing outside `src/domain/` and the guards changes. Fully in memory, about 1 s. | D1, D2, D3, D4 (rules), D5 (shape), D6, D7a, D7d 7d-3, 7d-5 | AC1, AC2 (domain), AC6 | `tests/run.js` (floors) |
 | **4b Storage** | migration 005; `src/ports/storage.js`; `postgres.js` (load, CTE save, `changeAccess` with `FOR UPDATE`, list, revisions, `findByEmail`, pool 20, `db_pool_waiting`); in-memory fake; contract tests; `wipe-data.sh`; README runbook and pool formula | D7b, D5 5c | AC2 (database) | `documents.contract.js`, `memory-storage.js` |
-| **4c HTTP** | handlers call the domain; `route()` and the error mapper for `DomainError`; new routes; 403 / domain-rule 400 / 500 invariant; `doc_save_conflicts_total`; nginx share rate limit | D3, D4, D7c 7c-1 to 7c-5, 7c-9 | AC3, AC5 | `handlers-docs.test.js` |
-| **4d Real-time and client** | join and edit via the domain; `disconnectFromDoc` (port, Socket.IO, fan-out, in-memory); sweep access re-check; restore `saved` with `restored: true`; `doc.html` R6b, R7-R9; `share.html`, `history.html` | D5 socket path, D7c 7c-6 to 7c-8, D7d 7d-6, 7d-7 | AC4 | `realtime-handlers.test.js`, `memory-realtime.js` |
+| **4c HTTP** | handlers call the domain; `route()` and the error mapper for `DomainError`; new routes; 403 / domain-rule 400 / 500 invariant; `doc_save_conflicts_total`; nginx share rate limit. **Done when also includes:** the `src/http/` half of check (4) in `tests/unit/domain-boundary.test.js` (no `ownerId` / `owner_id` / level names) is added and passes (approved 2026-11-19, 4a point B). **Restore order (4a reviewer finding 7, approved 2026-11-19):** the restore handler calls `assertCan(user, 'restore')` on the loaded Document **before** fetching revision n, so a Viewer gets 403 (and a non-member 404) whether or not revision n exists; only a member with the right can learn that a revision number is missing | D3, D4, D7c 7c-1 to 7c-5, 7c-9 | AC3, AC5 | `handlers-docs.test.js` |
+| **4d Real-time and client** | join and edit via the domain; `disconnectFromDoc` (port, Socket.IO, fan-out, in-memory); sweep access re-check; restore `saved` with `restored: true`; `doc.html` R6b, R7-R9; `share.html`, `history.html`. **Done when also includes:** the `src/realtime/` half of check (4) in `tests/unit/domain-boundary.test.js` is added and passes (approved 2026-11-19, 4a point B) | D5 socket path, D7c 7c-6 to 7c-8, D7d 7d-6, 7d-7 | AC4 | `realtime-handlers.test.js`, `memory-realtime.js` |
 | **4e Verification and documentation** | full run and timing per group (P3-A if over 20 min); write p95 before/after; mutation-check list; raise the count floors; as-built diagram (checked against the code) for approval; `phase4-summary.md`; `phase4-handoff.md` | all | AC7 | - |
+
+### 8.0 Test runs from 4a on (architect's rule, 2026-11-19)
+- **At the end of 4b, 4c, 4d and 4e** (each changes running code): the full `DEPLOY_SOURCE=worktree npm test`, with the time per group.
+- **While working inside a sub-phase:** only `npm run test:unit`, the api group, and the specific stack tests the change touches (run one file with `node --test --test-concurrency=1 tests/stack/<file>.test.js`).
+- **While a full run is going:** prepare the next step (for example the next sub-phase's short plan) in parallel, and bring the run result and that step to the architect together.
+
+### 8.1 Sub-phase 4a: details settled by the architect (2026-11-19)
+Details inside the existing decisions (not new decisions):
+- **A. Skip check scope (P4-D7d 7d-3):** the skip/todo/only check runs on every file under `tests/`, with one named exception: `tests/workos/staging.test.js` (the opt-in staging group; it skips itself when the WorkOS keys are missing; not part of `npm test`). The reason is written next to the exception, so a test folder added later is still checked.
+- **B. Check (4) of `domain-boundary.test.js` (P4-D7a 7a-4):** cannot pass while the handlers still hold the owner rule, so the `src/http/` half arrives in 4c and the `src/realtime/` half in 4d (added to their rows above).
+- **C.** `unshare` of a user without a grant is a no-op with no event (like a same-level re-grant).
+- **D.** `unshare` that targets the owner is a domain-rule 400, code `cannot_remove_owner`.
+- **E.** Granting `owner` or any unknown level is one code, `invalid_level` ("Level must be editor or viewer").
+- **F.** `no_account` is decided inside `Document.share()`: the handler passes a `null` target when the email lookup finds nobody, so the 404 -> 403 -> 400 order stays in the domain.
 
 Orchestration (AI Agentic Coding patterns): each sub-phase is a Plan-then-Execute loop; after implementation, an independent reviewer (a fresh agent given only the code and the decision records, not my conclusions) checks the diff against the records before the diff goes to the architect; 4e uses a Sequential Pipeline (as-built diagram approved first, then the summary). Not parallelised: 4b-4d touch overlapping handler and test files, and each needs the architect's approval in turn.
 
