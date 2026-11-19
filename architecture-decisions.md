@@ -2315,3 +2315,573 @@ flowchart TB
 | P3-S2 | 3b choices | AC4 guard checks prior files only (`--diff-filter=DMRT`); empty condition throws; PUT at version 2147483647 only reads (Phase 2 answers kept); shared `tests/fakes/test-app.js` | AC4 meaning kept with new tests in the guarded folders; zero behavior change | A special case in the PUT handler; the guard does not see added files or the runner (review only) |
 | P3-S3 | 3c choices | Edit-path p95 measured interleaved (no change, trigger not met); `setupRedis` moved byte for byte; Socket.IO wiring tested only in Docker (3 Docker mutation checks) | Evidence before claiming no cost; Redis hardening untouched | Adapter wiring bugs found only by the slow suite |
 | P3-S4 | 3d choices | `exchangeCode` failure carries an optional `cause`; `src/ids.js`; adapter unit test with injected `fetchImpl`; `?provider=toString` kept as in Phase 2 | Same log lines with request IDs; adapter stays out of the request | One field beyond the approved shape; a latent odd input left for Phase 5 |
+
+---
+
+# Phase 4: Domain layer (business rules, sharing, revision history, domain events)
+
+**Status: Phase 4 plan approved (2026-11-19); implementation not started.** All ten decisions below (P4-D1 to P4-D7d) are final; the approved target diagram, test plan and sub-phases 4a-4e are in `phase4-plan.md` sections 6-8; the input for the implementation session is `phase4-handoff.md`. The cumulative diagram at the top of this file stays the Phase 3 as-built until Phase 4's as-built replaces it in 4e. Plan and option analysis: `phase4-plan.md` (three independent perspectives: A product and collaboration, B domain purity and testability, C minimalism and performance). Decision order approved: P4-D1 language, P4-D2 entities and value objects, P4-D3 permission model, P4-D4 versioning and conflict, P4-D5 aggregate boundaries, P4-D6 domain events, then P4-D7a domain folder and import rule, P4-D7b storage port and schema 005, P4-D7c routes, contract changes and UI, P4-D7d prior tests and the AC4 guard.
+- Fields marked **DRAFT** are not final until the architect confirms they can explain them.
+- In Phase 4 documents, FRn/NFRn/ACn mean Phase 4 ids; earlier ids carry their prefix (P2-, P3-).
+
+## Context
+
+### Requirements referenced
+| Id | Requirement |
+|---|---|
+| FR1 | Business rules live in pure domain objects, not in route handlers. |
+| FR2 | Document sharing exists: multiple users can be granted access to a document; access levels and grant rules are enforced by the domain. |
+| FR3 | Version history is first-class: every meaningful edit creates a recorded revision; earlier revisions can be retrieved and restored; rollback never destroys history. |
+| FR4 | Permission checks go through one set of domain methods: exactly one way to answer "can this user do X to this document?". |
+| FR5 | The domain emits events for material business actions (created, edited, shared, rolled back); not yet consumed (Phase 5). |
+| NFR1 | Pure domain: zero imports from infrastructure or framework libraries. |
+| NFR2 | Plain-value tests: domain rules tested with `new Document(...)`, no database, HTTP, real-time server or fixtures beyond plain values. |
+| NFR3 | The domain test suite runs in milliseconds. |
+
+| AC | Acceptance criterion |
+|---|---|
+| AC1 | The domain layer exists and has zero imports from infrastructure or framework libraries. |
+| AC2 | The Document entity enforces its own invariants; constructing an invalid Document throws a domain error. |
+| AC3 | Permission checks happen through domain methods; no route handler implements its own permission rule. |
+| AC4 | Two different users can collaboratively edit the same document in real time. |
+| AC5 | Revision history is queryable and restore works (restoring an earlier revision creates a new one and preserves the rest). |
+| AC6 | Domain unit tests cover entity invariants, the permission model and revision behavior, with no external infrastructure. |
+| AC7 | All Phase 1, 2 and 3 tests still pass; prior tests are updated where sharing legitimately changes them, never skipped. |
+
+Out of scope (worksheet constraints): use cases, DTOs and input validators (Phase 5); orchestration cleanup of handlers (Phase 5); consuming domain events (Phase 5); CQRS, Event Sourcing and other architectural patterns (Phase 6).
+Quality-attribute ranking: Performance > Resilience > Scalability > Consistency > Maintainability.
+
+## P4-D1. Ubiquitous language
+
+**Affects:** FR1, FR3, every later Phase 4 decision. **Status:** final (choice approved and every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:** eight business terms and one naming rule.
+
+  | Term | Definition |
+  |---|---|
+  | Document | A titled piece of plain text that people write together. |
+  | Owner | The person who created the document and decides who else may use it. |
+  | Collaborator | A person the owner has given access to the document. |
+  | Access level | How much a person may do with a document (the levels are P4-D3). |
+  | Share | The owner gives a person an access level, changes it, or takes it away. |
+  | Save | Storing your current text; it is refused if someone else saved first, and your text is kept. |
+  | Revision | A recorded snapshot in the document's history, numbered 1, 2, 3, which you can view or restore. |
+  | Restore | Making an earlier revision the current text again; it is recorded as a new revision and erases nothing. |
+
+  **Naming rule:** `version` (code, API, the 409 body) always means the save counter that detects two racing saves; "Revision" always means history; the word "version" is never used for history (code, routes, tables, UI text).
+- **Why:**
+  - **FR1** needs one language for the domain code; these terms become the class, method and event names, so a rule reads the way the product person says it.
+  - **FR3** makes history a first-class concept, so it needs its own name. `version` already means the save counter in the document shape (C1-C5), the 409 body and the R1-R6 client rules (P2-D3b); giving history the same word would make "version 7" ambiguous in every conversation, log line and test.
+  - **Stability list (`phase3-summary.md` section 6):** keeping `version` for the counter changes no contract and no frozen test.
+  - **Save** restates P2-D3b (first save wins, the second gets a 409 and keeps its text); it is not a new rule, only its business wording.
+  - **Owner** carries no transfer rule; whether ownership can move is decided in P4-D3.
+  - All three independent proposals agreed on the six core terms and on "Revision" for history (`phase4-plan.md` section 3).
+- **Considered:**
+  - **Option 1, business terms plus the naming rule (chosen).** Advantages: no contract change; every term is a user's word; the collision is solved by the word itself. Disadvantages: the code keeps the technical name `version` for what users call a save.
+  - **Option 2, "Version" for history and rename the counter (e.g. `etag`).** Advantages: "version history" is the familiar phrase. Disadvantages: breaks the document shape, the 409 body, R1-R6 and frozen tests, for wording only.
+  - **Option 3, technical vocabulary (ACL, snapshot, rollback).** Advantages: precise for engineers. Disadvantages: against the worksheet's "business voice"; users do not think in ACLs.
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. A purely business vocabulary: `version` stays a technical name in the code and API, because renaming it would break the document shape, the 409 body, R1-R6 and frozen tests.
+  2. Two close words (`version`, Revision) kept apart only by discipline and review, not by a tool; a slip such as "restore version 3" in code or UI text is possible.
+  3. The vocabulary covers only today's product: comments, teams or organizations, invitations to people without an account, and ownership transfer have no terms yet.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - a contract change replaces or renames the save counter (for example CRDT in P4-D4 drops `version`), so the naming rule is no longer needed;
+  - a new product concept arrives that the eight terms cannot express (comments, teams or organizations for a B2B move under P2-D1, invitations by email, ownership transfer);
+  - users or support show that people call history something else, so the user-facing word must change.
+
+## P4-D2. Entities vs value objects
+
+**Affects:** FR1, FR4, NFR1, NFR2, AC2, AC3, AC6. **Status:** final (choice and sub-choices approved, every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **Document:** entity and aggregate root, rich-aggregate style (each rule lives in the method that guards it).
+  - **Collaborator** (a user and an access level on this document): value object; changing a level replaces the grant.
+  - **Access level:** value object (a closed list with its table of rights).
+  - **Revision:** immutable entity (identified by document and number), outside the Document aggregate; whether it is its own append-only aggregate is settled in P4-D5.
+  - **Title:** value object (`Title.of(raw)`).
+  - **Owner** is the document's `ownerId` (a role, not a class); **Save, Share, Restore** are methods on Document.
+  - **One construction path** for create and load: every invariant is checked every time. Invariants: a valid Title (trimmed, non-empty, at most the length set in P4-D7c); an owner present; `version` a whole number from 1 to 2147483647; the owner not a collaborator; each user at most once; at most the collaborator cap from P4-D3.
+  - **Existing data (title option ii):** migration 005 first checks for titles over the limit and stops with a clear message if any exist (changing nothing), then adds a database CHECK; the migration mechanics are P4-D7b.
+  - **Methods:** `Document.create`; `can(userId, action)` with `canRead`, `canEdit`, `canShare`, `canRestore`, `canDelete`; `save(userId, content, baseVersion, now)`, checking in order access, edit right, stale version, then the version limit (`limit_reached`); `share`, `unshare`; `restore` (whether it takes `baseVersion` is P4-D4); `delete`; `pullEvents`.
+  - **Version limit (option c):** the domain owns it; `limit_reached` is mapped to the same 503 as Phase 2 (same body, same `kind=storage` metric), and no write is attempted.
+  - **Revision** validates itself on construction (number at least 1, text, kind, `restoredFrom` smaller than its own number) and has no mutating methods.
+- **Why:**
+  - **FR1, AC2:** the rule lives in the method that guards it; one construction path means an invalid Document cannot exist, whether new or loaded.
+  - **FR4, AC3:** one `can` answers every permission question.
+  - **NFR1, NFR2:** plain values only; tests are `new Document({...})`.
+  - **Sorting test:** an entity is still a different thing when two have the same data; a value object is the same thing when the data is equal. Two Revisions with the same text are two revisions and are referenced by number, so Revision is an entity although it never changes. Two grants of the same level to the same user on the same document are the same grant, so Collaborator is a value object.
+  - **Title** as a value object gives AC2 one home for the title rule and keeps the exact text "Title is required".
+  - **Version limit in the domain** keeps the Phase 2/3 answers at 2147483647 (404 missing or not a member, 409 stale, 503 at the limit, no write tried; pinned by `tests/unit/handlers-docs.test.js`) and takes the version arithmetic out of the handler (the P3-B Tradeoff gap).
+  - **Existing titles:** measured on the dev database on 2026-11-19 (read-only count): 1 document, longest title 4 characters, none over 200, so the pre-check costs nothing today.
+  - **Votes (A/B/C):** rich aggregate 3-0; Collaborator as value object 2-1; Title as value object 2-1; Revision as entity 1-2, chosen by the architect against the majority on the sorting test.
+- **Considered:**
+  - **Style:** rich aggregate (chosen); anemic Document plus a permission service (rules apart from the data; against FR1, FR4); plain functions over rows (no `new Document`, against NFR2; nothing stops an invalid state).
+  - **Collaborator:** value object (chosen: simple, immutable); entity (keeps one grant across level changes, but adds an identity nothing uses).
+  - **Revision:** immutable entity (chosen); value object (the majority view; same code, fails the sorting test).
+  - **Title:** value object (chosen); plain string checked in the constructor (one class fewer; the rule has no home).
+  - **Existing long titles:** (i) check on create only, load skips the rule (two construction paths; a hole in AC2); (ii) one construction path plus migration pre-check and CHECK (chosen); (iii) grandfather old titles with a flag (two rules forever); (iv) no length limit, only non-empty (AC2 still met; unbounded titles in every list response).
+  - **Version limit:** (a) no upper bound in the domain, the write is tried and Postgres rejects it (same answers, but a write is attempted); (b) the handler keeps its special case (no test change, but the handler keeps the version arithmetic); (c) the domain owns the limit (chosen).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **Tolerance of bad stored data.** Because there is one construction path, a stored row that breaks an invariant (for example a title edited by hand in the database) cannot be loaded until someone fixes it; we prefer that to a second, looser loading path. **Effect on `GET /api/docs`:** the list does not exist as domain code yet; all three proposals make it a storage query that returns summaries (`id`, `title`, `updatedAt`) without building Documents, so a bad row would still be listed and fail only when that document is opened, not the whole list. If the list built full Documents, one bad row would fail the whole list for that user unless each entry were caught. Which list design is used, and how a load-time invariant failure is answered (it is not the client's fault, so not a 400), is settled in P4-D7b and P4-D7c.
+  2. **Grant history.** Changing a level replaces the grant, so its "granted at" resets; only the event keeps the old and new level.
+  3. **A storage number in the domain.** 2147483647 is the Postgres integer limit, written into the domain as an invariant, and the Phase 2 503 "Storage unavailable" at that limit is kept although it is not an outage.
+  4. **A classification against the majority.** Revision as an entity must be defended with the sorting test: two revisions with the same text are still two revisions and are referenced by number.
+  5. **The title length rule in two places.** It lives in the domain (`Title`) and in the database CHECK, so changing the number needs both a code change and a migration.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - the `version` column changes type (for example bigint) or CRDT removes the counter (P4-D4), so the limit moves or disappears;
+  - Phase 5 adds input validation and contract work, so the 503 at the limit can become a proper error;
+  - the business needs grant history (audit, B2B or B2G compliance), so Collaborator becomes an entity;
+  - data that may break the invariants must be imported or migrated, so a deliberate repair path is needed instead of failing to load.
+
+## P4-D3. Permission model
+
+**Affects:** FR2, FR4, AC3, AC4. **Status:** final (choice approved, every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **Levels:** Owner, Editor, Viewer.
+  - **Rights per level** (the domain's capability table):
+
+    | Operation | Owner | Editor | Viewer | Not a member |
+    |---|---|---|---|---|
+    | Read (GET, list, join live, receive edits) | yes | yes | yes | 404 |
+    | Edit (PUT, relayed `edit`) | yes | yes | 403 (socket edits dropped) | 404 |
+    | See history (list and read revisions) | yes | yes | 403 | 404 |
+    | Restore | yes | yes | 403 | 404 |
+    | Share (grant, change, remove someone else's access) | yes | 403 | 403 | 404 |
+    | See the access list (with emails) | yes | 403 | 403 | 404 |
+    | Leave (remove yourself) | 400 (domain rule: the owner cannot leave; delete instead) | yes | yes | 404 |
+    | Delete the document | yes | 403 | 403 | 404 |
+    | Rename | not offered (P0-7 kept) | | | |
+
+  - **Grant rules:** only the owner grants, and only Editor or Viewer; Owner is never granted and ownership is never transferred; granting to the owner is a domain-rule 400; the target must be an existing account found by email (no invitations); re-granting replaces the level, and the same level again is a no-op with no event; at most **50** collaborators per document (a domain-rule 400 beyond it).
+  - **Status codes and order:** a non-member gets 404 (C3 unchanged); a member without the right gets 403 `{ "error": "Forbidden" }`. Two kinds of 400: an **input-format 400** (bad id, bad body) stays before 404; a **domain-rule 400** (granting to the owner, the cap, the owner leaving) comes only after 404 and 403. Order: `401 -> 503 -> 401 -> 400 (input format) -> 404 (not a member) -> 403 (member without the right) -> 400 (domain rule) -> 409 -> 503 (version limit)`. Example: an Editor who tries to share with the owner gets 403, not 400.
+  - **One source of truth:** the table above, read only through `Document.can(userId, action)` and its named shortcuts.
+- **Why:**
+  - **FR2:** several users can be granted access; levels and grant rules live in the domain. **FR4, AC3:** one table and one method answer every "can this user do X"; no handler holds a rule. **AC4:** Editors co-edit live through the existing channel.
+  - **B2C (P2-D1):** individuals sharing with a few people. Viewer earns its place ("let a friend read my draft" without edit rights); no Commenter (no comments); owner-only granting so the owner always knows who has access and no "who may revoke whom" rules are needed; no transfer (a later feature); no teams, domains or SSO (given up in P2-D1).
+  - **Restore open to Editors:** it erases nothing (P4-D4 records the current text first), so it is no more dangerous than an edit.
+  - **No history for Viewers:** history can hold text the owner removed on purpose before sharing; a Viewer was shared the current text, not the past. Editors need history to restore.
+  - **Access list owner-only:** collaborators do not see each other's emails (B2C privacy); it matches "the owner decides".
+  - **Leave:** a person should not be stuck with someone else's document in their list. **The owner leaving is a domain-rule 400, not 403:** the owner holds every right, so "forbidden" would be misleading; the rule is that a document needs its owner.
+  - **Re-grant replaces:** "share" and "change access" are one action; a retried request is harmless.
+  - **Cap 50:** the grants are loaded with the document on every PUT (P4-D5), so the cap bounds that load to 50 small rows, well above typical B2C sharing.
+  - **403 vs 404:** a member already knows the document exists, so 404 would hide nothing and confuse; a non-member keeps 404, so existence is never revealed (C3). **Domain-rule 400 after 403:** a caller without the right learns nothing about the rule's details.
+  - **P0-7 kept:** no FR asks for rename; rename brings a new route, a new right and concurrent title changes.
+  - **Votes (A/B/C):** owner-only granting, no transfer, the 403/404 split, cap 50, P0-7 kept 3-0; Viewer, leave, replace on re-grant 2-1; history for Viewers (A no, B yes) and access list (A all members, B owner only): the architect chose A's and B's positions respectively.
+- **Considered:**
+  - **Levels:** Owner + Editor (fewest; no lowered-level case; no read-only sharing); Owner, Editor, Viewer (chosen); plus Commenter (no comments to make).
+  - **Granting:** owner only (chosen); Editors grant up to their own level (viral re-sharing, revoke rules).
+  - **Re-grant:** replace (chosen); error (UI must remove and re-add); no-op (fits only one grantable level).
+  - **Leave:** allowed (chosen); owner only (simpler; the collaborator depends on the owner).
+  - **Owner leaving:** domain-rule 400 (chosen); 403 (misleading, the owner has every right).
+  - **History for Viewers:** no (chosen); yes (simpler; exposes past text).
+  - **Cap:** 10 (tight for a class or family); 50 (chosen); none (PUT load unbounded).
+  - **Access list:** owner only (chosen); every member (co-editors know who is in; every email exposed to every collaborator).
+  - **P0-7:** keep (chosen); reopen for the owner (new route and right, title invariant and contract change); reopen for owner and Editors (plus concurrent renames).
+  - **Member without the right:** 403 (chosen); 404 for everyone (an Editor whose Delete says "not found" is confusing); 403 also for non-members (reveals existence; breaks C3).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **Privacy of "does this email have an account".** Any signed-in user can learn it by creating a document and trying to share it; a uniform answer would not hide it, because the owner then sees the access list. Since 2e sign-up is at WorkOS, so the share route is the one place our system reveals it. Mitigations (for example a rate limit on the share route) come in P4-D7c.
+  2. **A smooth change of rights on an open document.** A member whose level is lowered gets 403 on the next PUT; a removed member gets 404. R1-R6 do not know 403. Today `public/doc.html` shows "Save failed (403)" or "(404)" and keeps the draft, so nothing is lost, but it is crude. The client rule and the open socket are P4-D7c.
+  3. **Features B2C users might want:** no comments, no ownership transfer, no sharing with people who have no account, no rename, and collaborators cannot see who else is in. **Removing an owner from the product removes the document for every collaborator:** the README "Removing a user" runbook deletes all of that user's documents (`DELETE FROM documents WHERE owner_id = ...`). **Removing a user who is a collaborator** would fail unless the grants table cascades on user delete (and revision authorship must not block it either). Both are for P4-D7b (runbook and schema), like `wipe-data.sh`.
+  4. **Past text visible to Editors.** An Editor sees all history, including text written before they were invited; that comes with being an Editor.
+  5. **Delete and history.** Whether deleting a document also erases its revisions is decided in P4-D4.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - the market moves to B2B (P2-D1): admin roles, Editors who may share, ownership transfer, a grant audit trail;
+  - a compliance need appears for the access lifecycle (expiry, reviews, audit);
+  - comments are added, so a Commenter level is needed;
+  - users ask for rename, so P0-7 is reopened;
+  - real sharing comes close to 50, or loading grants slows the PUT path (P4-D5);
+  - abuse of the share route for email checks is seen (the P4-D7c mitigation is not enough);
+  - email delivery arrives, so invitations become possible.
+
+## P4-D4. Revisions, restore, delete and conflicts
+
+**Affects:** FR3, FR5, AC4, AC5, AC6, P2-D3b, P1 sizing. **Status:** final (4b-4e approved, then 4a option 2b and retention R1 chosen; every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **4a. What a revision records (option 2b, "the replaced text, on time or on a change of saver"):**
+    - A save records a revision holding the **text it replaces** (the stored text before this save), not the text it writes, when either:
+      - **time:** the last revision (or, if there is none, the document's creation) is at least **10 minutes** old; or
+      - **change of saver:** the saver differs from the person who saved the replaced text, and the last revision is at least **1 minute** old.
+    - It never records version 1 (always the empty starting text) and never records a version that the last revision already holds (for example right after a restore).
+    - A save that gets 409 records nothing: the revision and the conditional write commit together or not at all (the transaction is P4-D7b).
+    - The 10 minutes and the 1 minute are fixed constants in the domain, not configuration.
+    - Existing documents get revision 1 (kind `baseline`) holding their current text, saved by their owner (before Phase 4 only the owner could save), from migration 005 (P4-D7b).
+    - **Each revision stores:** its number (1, 2, 3 per document), the text, `savedBy` (the last person who saved that text; for a restore, the restorer), its kind (`baseline`, `checkpoint`, `before_restore`, `restore`), `restoredFrom`, the `version` it holds, and its time. No title (P0-7 keeps it fixed).
+  - **4b. Restore (approved):** Owner and Editor (P4-D3). Restore carries the client's `version` and is refused with 409 if it is stale, like Save (P2-D3b). Steps: (1) if the last revision does not hold the current `version`, record the current text first, kind `before_restore`; (2) record a revision of kind `restore` with `restoredFrom: n` and the restorer; (3) set the text, add 1 to `version`, emit `DocumentRestored`. At most two rows per restore. A restore is undone by restoring its `before_restore` revision; history is never deleted by a restore.
+  - **4c. Open tabs after a restore (approved):** new client rule **R6b**: a tab with no unsaved typing that receives `saved` with a hash it does not know re-reads the document (a GET, which R2 already allows on a clean tab). No new socket message. A tab with unsaved typing gets 409 on its next save (R5). Implementation in P4-D7c.
+    - **Amendment (2026-11-19, approved by the architect in P4-D7d 7d-6):** R6b re-reads **only when the `saved` message carries `restored: true`**, which only a restore sends; a PUT's `saved` stays exactly `{ docId, version, hash }`, and R6 (ignore an unknown hash) is unchanged for it. **Reason:** the frozen Phase 2 test `tests/api/ui-realtime.test.js` (d) asserts that a clean tab ignores a PUT's `saved` with a hash outside its lineage, and `tests/api/realtime.test.js:72` asserts the exact PUT payload; the original R6b broke the first. **Effect:** R6b no longer repairs a tab that missed deltas, only a tab that missed a restore (R2 still resyncs at the next mismatched delta). This is an additive contract change to the `saved` socket message (recorded in P4-D7c).
+  - **4d. Delete (approved):** a hard delete removes the document's revisions with it (cascade). No trash bin.
+  - **4e. Conflict position (approved):** keep P2-D3b. The domain accepts a save only on the current `version` and answers a stale one with 409; it never merges. Peers see each other's typing live (R1); only a collision (both typing within about one save window, about 1 s) diverges, and the second save gets 409 and keeps its text. CRDT is deferred. A counter of 409s on shared documents is added so the CRDT trigger rests on data (metric details in P4-D7c).
+  - **Retention (R1):** no pruning of revisions in Phase 4; a numeric Revisit when instead.
+- **Why:**
+  - **FR3, "recovery from a bad edit" (4a):** recording the new text captures the *start* of an editing burst. Example: revision 1 at 10:00, A writes good text G until 10:09, B saves a bad edit at 15:00; recording the new text makes revision 2 the bad text and G is never in history. Recording the replaced text makes revision 2 hold G. The change-of-saver trigger closes the remaining gap: if B's bad edit comes at 10:09:30, within the 10 minutes, the time rule alone would still lose G, but B is a different saver, so G is recorded. With sharing (FR2), another person's edit is the main way good text gets overwritten.
+  - **Storage math (4a), upper bound** (P1 sizing: 200 saves/s average at MVP, 2,000 at 10x, 20 KB per document; assumes the average rate for 24 hours, no day/night cycle): about 200 documents are being typed in at any moment. The time rule alone: 200 x 6 per hour x 24 = 28,800 rows/day x 20 KB = about 0.58 GB/day, 0.2 TB/year at MVP, 2 TB/year at 10x, one insert per about 600 saves. With the change-of-saver rule, assuming 10% of active documents are co-edited with a saver change every minute: 180 x 6 + 20 x 60 = 2,280 rows/hour, about 1.1 GB/day, 0.4 TB/year at MVP, 4 TB/year at 10x (1.9 times the time rule alone, and a worst case: savers change at turn boundaries, not every minute).
+  - **PUT path (4a):** Phase 3's PUT does not read the document on success (one conditional write; a read only after a failed write or at the version limit). P4-D2's `save()` runs on a loaded Document with its grants, so every Phase 4 PUT is a read plus a conditional write; that cost comes from P4-D2/P4-D3, and P4-D5 settles what is loaded. On top of it, 4a adds: no extra read (the replaced text is the loaded content; the last revision's time and `version` and the last saver are small columns on the document row); one small column write (`last_saved_by`) in the same UPDATE; and, on recording saves only, one insert of about 20 KB in the same transaction. If P4-D5 chooses not to load the content on PUT, the insert can copy the text inside the database instead (a P4-D7b detail).
+  - **Note for P4-D5 (PUT cost):** every Phase 4 PUT becomes a read plus a conditional write, so P3-B's one round trip per save is gone. The cause is P4-D2/P4-D3 (the rules run on a loaded Document with its grants), not 4a. Because Performance ranks first, P4-D5 must quantify this at 400 saves/s at peak (and 4,000 at 10x) and state exactly what is loaded on PUT (the content or not, all grants up to 50 or only the saver's).
+  - **Restore carries `version` (4b):** the restorer has seen the text they replace; without it a restore can overwrite text saved a moment earlier that the restorer never saw (it would still be kept in `before_restore`, but the choice was made on stale text). Same rule as Save, so one conflict model.
+  - **R6b (4c):** a restore sends no deltas, and R6 ignores an unknown hash, so a clean tab would keep showing the old text until a reload. R6b fixes it in the client alone and also repairs a tab that missed deltas.
+  - **Hard delete (4d):** FR3's "never destroys history" constrains restore, not the owner's explicit delete; B2C users expect delete to mean delete, including for privacy; it matches the existing cascade style and adds no filter to every query.
+  - **P2-D3b kept (4e):** meets AC4 as stated above with no change to the content shape, the `version` mechanism or the client rules except R6b. CRDT (for example Yjs) would change the stored content to binary, the document shape and the `version` mechanism, about 20-40 hours of work; P2-D3b's own Revisit when names Phase 4 sharing, so the trigger is armed and the 409 counter measures it.
+  - **Retention (R1):** FR3 says earlier revisions "can be retrieved and restored"; deleting any revision of a live document breaks that clause (it does not break "rollback never destroys history", which is about restore). So pruning is a requirement change, not a design detail. Cheaper levers that keep all history exist and come first: Postgres already compresses large text values (TOAST; the saving is not measured), and revisions could be stored as deltas against the previous one.
+  - **Votes (A/B/C):** time checkpoint 3-0 in the first round; recording the replaced text and the change-of-saver trigger came from the architect's review and were not voted. Restore carries `version`: C (B: server uses the loaded version), chosen by the architect. R6b: A. Hard delete: 3-0. Keep P2-D3b: 3-0.
+- **Considered:**
+  - **4a, what is recorded:**
+    - (0) the new text every 10 minutes: captures the start of a burst; loses the example's G. Rejected by the architect.
+    - (1) the replaced text every 10 minutes: fixes the example after a pause; still loses up to 10 minutes of another person's work if their bad edit comes within the window. 0.58 GB/day at MVP. Cheapest.
+    - (2) as (1), plus the replaced text on every change of saver: closes that gap, but two people co-editing save alternately, so it can record on almost every save of a shared document (up to the every-save rate for those documents: 10% of saves alone would be about 35 GB/day at MVP).
+    - (2b) as (2) with a 1-minute floor (chosen): loses at most 1 minute of work to another person's edit and at most 10 minutes to one's own; about 1.1 GB/day at MVP (upper bound).
+    - (3) both the replaced and the new text: twice the rows of (1); the new text is the current document and is recorded as replaced text at the next trigger anyway, so half the rows add nothing; does not close the within-window gap.
+    - Every save (about 346 GB/day at MVP), every minute (10 times (1)), manual only (fails FR3's "every meaningful edit").
+  - **4b:** restore carries `version` (chosen); the server uses the version it loaded (simpler client; the restorer may overwrite unseen text).
+  - **4c:** R6b (chosen); a new `restored` socket message (one more contract item for the same effect); accept stale tabs.
+  - **4d:** hard delete with cascade (chosen); soft delete or trash (undo, but a new feature and a filter on every query); keep orphaned revisions (unreachable history; rejected).
+  - **4e:** keep P2-D3b (chosen); CRDT (real merge; large contract change); one editor at a time with a lock (against AC4); an explicit merge step (a merge engine in the domain).
+  - **Retention:** R1 no pruning, numeric trigger (chosen); R2 thinning, for example all revisions for 30 days then one per day (conflicts with FR3); R3 a cap per document, for example the last 500 (conflicts with FR3, and the most edited documents lose their oldest history first).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **States between triggers.** Text that exists for less than the trigger interval and is then replaced by the same person is not in history: up to 10 minutes of one's own work, up to 1 minute of work replaced by someone else.
+  2. **The newest text is not a revision.** The current text is the document itself; it becomes a revision only when a later save, a restore, or a change of saver replaces it.
+  3. **Storage now tracks writes, not documents.** The Phase 1 sizing said growth tracks document count (about 1 GB at MVP); history adds up to about 0.4 TB/year at MVP and 4 TB/year at 10x (upper bound), with no bound in Phase 4. Every hourly and daily dump also holds all history (24 hourly + 7 daily copies), so dump size and duration grow with it.
+  4. **Accidental delete.** A deleted document and its history are recoverable only from the backups. **Erasure is not immediate:** copies stay in the hourly dumps for up to 24 hours and in the daily dumps for up to 7 days until they rotate out (`scripts/backup.sh`), and in any off-host copies the operator keeps.
+  5. **Real co-editing is limited.** Two people typing at the same moment, even in different paragraphs, is a collision: the second save gets 409 and that person merges by hand.
+  6. **One more client rule.** R6b adds a re-read on an unknown hash; a clean tab may do an extra GET after any missed delta.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - **storage**, whichever comes first: the revisions table passes 100 GB; the hourly dump no longer finishes well within its hour; or the backup volume passes 70% of its disk. Each of the 31 dumps (24 hourly + 7 daily) holds all history, so a 100 GB revisions table means about 3 TB of dumps on one host (raw upper bound; `pg_dump -Fc` compresses, by an amount not measured). First try compression or delta storage; prune only with a change to FR3 (product and legal);
+  - users report lost work between triggers, so the intervals shrink;
+  - the 409 rate on shared documents shows collisions are common (P2-D3b's trigger): CRDT;
+  - users ask to undo a delete: trash bin;
+  - a compliance need for immediate erasure appears: the backup rotation must handle it.
+
+## P4-D5. Aggregate boundaries
+
+**Affects:** FR1, FR2, FR3, FR4, AC2, AC3, AC4, AC5, P3-B, P2-D3c, Performance. **Status:** final (choice approved: 5a (i), 5b-1, 5c (i); every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **Document aggregate (root: Document).** Inside: title, content, `version`, owner, the collaborators (at most 50, P4-D3), and the revision summary (last revision number, its time, the `version` it holds, and who saved last). Outside, by id: users and revisions.
+  - **5a. Revision is its own append-only aggregate,** keyed by document id and number. It is created only through Document's `save` and `restore` and never changes. It is written **in the same transaction** as the Document update: a deliberate exception to "one aggregate per transaction", because a save answered with 409 must not leave a revision (P4-D4) and events have no consumers in Phase 4 (the usual "write it later from an event" is not available).
+  - **5b-1. What a PUT loads:** the full Document: content, all grants and the revision summary, built through P4-D2's one construction path. Write p95 is recorded before and after Phase 4 by the existing load test.
+  - **5c (i). Concurrency:**
+    - **Grant changes** (share, unshare, leave) lock the document row (`SELECT ... FOR UPDATE`), load and re-check the rules under the lock, then write.
+    - **Saves** take no lock. The `version` condition on the write prevents lost updates (P2-D3b). The window between the permission check and the write (about one round trip) is accepted: a save that lands just after a revoke counts as made just before it.
+  - **Socket path:**
+    - **Join** loads the Document once (as GET does), asks `canRead`, and stores the caller's edit right (`canEdit`, from the level at join) on the connection.
+    - **The edit relay** checks only that stored right and loads nothing: a Viewer's `edit` messages are dropped (P4-D3), an Editor's or Owner's are relayed as today. Relaying still needs no database (P2-D3c).
+    - Keeping the stored right current when a level is lowered or access is removed is P4-D7c.
+- **Why:**
+  - **Things that change together belong together:** a save changes content, `version`, the revision summary and who saved last (and sometimes adds one revision row); a share changes grants that the cap and the owner rule check together. Both sets are inside one root, so **FR1, FR4, AC3:** every rule runs in one aggregate, with one `can` table.
+  - **FR3, AC5 (5a):** a revision never changes after it is written, so it needs no root to guard later changes; the transaction gives the one guarantee it needs (no revision without its save).
+  - **AC2 (5b-1):** only a full load keeps P4-D2's one construction path; every invariant is checked on every load.
+  - **Performance, quantified (5b-1):** Phase 3 used one round trip per successful save (P3-B); Phase 4 uses at least two (load, then the conditional write, with the revision insert in the same transaction when 4a records one). Queries: **800/s at MVP peak (Phase 3: 400), 8,000/s at 10x (Phase 3: 4,000)**. Bytes read per PUT: about 20 KB of content + about 3 KB of grants (50 x about 60 B) + the summary, so about **9 MB/s at MVP peak and 92 MB/s at 10x**, about the same as the write ingress (8 MB/s at peak). The rows being edited are hot, so they are probably served from memory (not measured). Latency: about one extra same-host round trip, likely under 1 ms (not measured), against a baseline write p95 of 6.1-7.2 ms and the 200 ms limit.
+  - **Postgres pool (insufficient for 10x; P4-D7b sizes it):** today each replica has a pool of 10 connections (`src/adapters/postgres.js`), 20 in total. By Little's law, connections in use = queries/s x time each holds a connection: at 800/s and about 2 ms, about 1.6; at 8,000/s, about 16 of the 20, which is about 80% utilization, where queues grow fast, and that is before counting that a transaction (the revision insert, the grant lock) holds its connection across round trips. **The current pool is insufficient for 10x.** P4-D7b sizes the pool and checks Postgres `max_connections` against it.
+  - **5c (i), the share race:** two shares from the owner's two tabs can both pass the 50 cap and store 51 grants. **P4-D2's strict construction turns this small race into an unloadable document** (51 breaks an invariant, so the Document cannot be built and every route on it fails), so serializing grant changes is required, not optional. Grant changes are rare, so the lock costs nothing that matters. The database's uniqueness constraint on (document, user) (P4-D7b) is a second guard for duplicates; nothing in the database checks a count.
+  - **5c (i), the save window:** closing it would add a retry path to the hottest code path for an effect no user can tell apart from "saved just before the revoke".
+  - **Socket path:** deltas arrive every 100 ms per typing user, so a load per delta would multiply database reads by up to 10 per typist per second and end P2-D3c's "live editing survives a database outage". One load at join keeps the relay storage-free.
+  - **Votes (A/B/C):** the boundary 3-0; Revision as its own aggregate 3-0; full load on PUT 3-0 (cost first stated in the D7b proposals); save window accepted 2-1 (B: `access_rev`); the share race was found in review, not voted.
+- **Considered:**
+  - **5a:** (i) own append-only aggregate in the same transaction (chosen); (ii) inside the Document but never loaded (same code, blurs what "inside" means, since a rule inside an aggregate should see everything in it); (iii) plain records read by the history routes (no domain rule guards their creation).
+  - **Boundary:** grants as their own aggregate (the cap and the owner rule span both; FR4 loses its single place; rejected 3-0); all revisions inside (unbounded load, thousands of 20 KB rows; rejected 3-0).
+  - **5b:** 5b-1 full load (chosen); 5b-2 grants and summary without content (about 3 KB, 1.2 MB/s at peak; a second, partial Document shape, and the database copies the replaced text for P4-D4); 5b-3 only the saver's grant (about 0.3 KB; the cap and uniqueness cannot be checked, breaks P4-D2).
+  - **5c:** (i) lock grant changes, accept the save window (chosen); (ii) an `access_rev` counter in every write condition (closes both windows without locks; a reload-and-retry path on every save); (iii) accept both windows (51 grants make the document unloadable; rejected).
+  - **Socket path:** level stored at join (chosen); a load per delta (up to 10 reads per typist per second, breaks P2-D3c); no check (Viewers could edit live; breaks P4-D3).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **P3-B's one round trip per save.** Every PUT is now a read plus a conditional write: twice the queries (800/s at MVP peak, 8,000/s at 10x) and about 9 MB/s (92 MB/s at 10x) of extra reads, mainly the 20 KB content that only 4a uses.
+  2. **"One aggregate per transaction".** A save writes the Document and, sometimes, a Revision in one transaction; this is an exception we must defend.
+  3. **A strict revoke.** A save already checked as allowed can land about one round trip after the revoke.
+  4. **Lock-free grant changes.** Share, unshare and leave take a row lock. It is required, not optional: P4-D2's strict construction turns the 51-grants race into a document that cannot be loaded at all.
+  5. **An always-current edit right on sockets.** The right is stored at join; until P4-D7c keeps it current, a lowered or removed member's open socket keeps relaying edits.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - write p95 roughly doubles against the Phase 3 baseline, or database CPU becomes the bottleneck: move to 5b-2;
+  - the pool runs out (requests wait for a connection, or 503s from the 2 s connection timeout appear): resize it (P4-D7b) or reduce queries per save;
+  - Phase 5 adds event consumers: the revision insert could move out of the save transaction;
+  - grant changes become frequent (lock waits appear): move to `access_rev`;
+  - a requirement for a strict revoke appears (compliance): close the save window with `access_rev`;
+  - the collaborator cap is raised well above 50: the full load grows with it.
+
+## P4-D6. Domain events
+
+**Affects:** FR5, NFR1, NFR2, AC6, P4-D1, P4-D5. **Status:** final (choice approved: 6a (i), 6b, 6c (i), 6d (i); every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **6a. Emission:** the Document aggregate collects events in a private list; a method that succeeds appends its event, a method that refuses appends nothing; `pullEvents()` returns the list and clears it.
+  - **6b. The seven events:**
+
+    | Event | Raised by | FR5 action |
+    |---|---|---|
+    | `DocumentCreated` | `Document.create` | created |
+    | `DocumentSaved` | `save`, once per accepted save; names the revision number when P4-D4 recorded one | edited |
+    | `CollaboratorAdded` | `share` to a new user | shared |
+    | `CollaboratorLevelChanged` | `share` to an existing collaborator with a different level (old and new level) | shared |
+    | `CollaboratorRemoved` | `unshare` by the owner, or leave; `removedBy` tells which | shared |
+    | `DocumentRestored` | `restore` (`restoredFrom` and the new revision numbers) | rolled back |
+    | `DocumentDeleted` | `delete` | (material, not named by FR5) |
+
+    Not events: live `edit` deltas (not domain actions), refused actions, a re-grant at the same level (a no-op, P4-D3), and a separate `RevisionRecorded` (the revision is named by `DocumentSaved` or `DocumentRestored`).
+  - **6c. Payload:** a frozen plain object with `type`, `docId`, `actorId`, `occurredAt` (the `now` passed into the method; the domain reads no clock) and the action's own small values (`version`, level, revision numbers, `removedBy`). **Collaborator events carry user ids, never emails.** No document text and no title. No event id in Phase 4.
+  - **6d. Phase 4 use:** route and real-time handlers do not call `pullEvents()`; the Document instance lives for one request and its events go with it. Only the domain unit tests pull and check events.
+- **Why:**
+  - **FR5:** created, edited (as Saved), shared (three events) and rolled back (Restored) are each emitted by the method that performs the action; Deleted is added because deleting a document and its history is a material business action.
+  - **NFR1, NFR2, AC6 (6a, 6c):** collecting on the aggregate needs no library, no global state and no clock; a test is `doc.save(...)` then `doc.pullEvents()` compared with plain values.
+  - **`DocumentSaved`, not "Edited":** P4-D1 defines Save as the business term (the moment typing becomes the stored document); live typing is not an event.
+  - **Ids only (6c):** text would make each `DocumentSaved` about 20 KB (about 4 MB/s at MVP) and put document text, and with emails personal data, into any future log or queue; a consumer that needs more reads it by id. Event volume at MVP is about 200 `DocumentSaved` per second (2,000 at 10x): small objects, never consumed in Phase 4, so the cost is negligible.
+  - **No event id:** P4-D2 already passes time and ids into the domain as values, so an id could be passed in too; the reason there is none is that Phase 4 has no consumer that needs one (no de-duplication). Phase 5 adds it when it publishes.
+  - **6d:** the worksheet says events are emitted but not consumed in Phase 4; not pulling them in handlers is the most literal reading and adds no placeholder code. Phase 5 adds the pull and publish.
+  - **Votes (A/B/C):** collecting on the aggregate, frozen plain objects and not consuming 3-0; the lists differed only in names; `DocumentSaved` and `removedBy` came from review.
+- **Considered:**
+  - **6a:** (i) collected on the aggregate (chosen); (ii) a global emitter (`DomainEvents.raise`): hidden shared state, every test must reset it, and something must subscribe, close to consuming; (iii) methods return their events: explicit, but clutters every return and the caller can silently drop them.
+  - **6b:** "Edited" (FR5's word; clashes with live typing); a separate `RevisionRecorded` (duplicates information in Saved and Restored); one generic `AccessChanged` instead of three collaborator events (fewer types; consumers must decode what happened).
+  - **6c:** (i) ids and small values (chosen); (ii) include the content (no read for a consumer; about 20 KB per event, text in logs and queues); (iii) a class per event type (`instanceof`; seven classes for data that never changes).
+  - **6d:** (i) not pulled (chosen); (ii) pulled and discarded (a placeholder line marking where Phase 5 hooks in); (iii) pulled and logged (a log is a kind of consumer; about 200 lines/s at MVP).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **Events that always match what was stored.** An event is recorded when the domain accepts an action, before the database write. A save can pass the domain's `version` check and still lose the conditional write to a concurrent save (409), leaving a `DocumentSaved` for a save that never happened; the same applies to any action whose write then fails (for example a storage outage). Harmless in Phase 4 because nothing consumes events.
+  2. **Self-contained events.** Events carry ids only, so a Phase 5 consumer that needs the text, the title or an email must read it.
+  3. **De-duplication.** Without an event id, two identical events cannot be told apart.
+  4. **Code that proves the events reach anyone.** In Phase 4 only unit tests see events; nothing at runtime shows they are emitted.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - Phase 5 wires consumers: publish only after the commit (for example an outbox written in the same transaction), add event ids, and pull events in the handlers;
+  - a consumer needs data an event does not carry, often enough that the read per event costs too much;
+  - events must be kept or replayed (audit, or Event Sourcing in Phase 6): they then need ids, a schema version and storage.
+
+## P4-D7a. The domain folder and the second import rule
+
+**Affects:** AC1, AC3, NFR1, NFR2, FR1, P3-D1 (the first import rule), P4-D3, P4-D7c. **Status:** final (choice approved: 7a-1 (i), 7a-2 (i), 7a-3 (i), 7a-4 (i), with two changes; every field explained back and confirmed by the architect, 2026-11-19). Implementation note: the scans read code identifiers and string literals with comments removed, proven by the mutation checks.
+
+- **Choice:**
+  - **7a-1. Folder:** `src/domain/`, one file per concept: `document.js`, `access-level.js` (the rights table), `title.js`, `revision.js`, `events.js`, `errors.js` (`DomainError` with a code).
+  - **7a-2. The second import rule:** a file in `src/domain/` may require only relative paths that stay inside `src/domain/`. No libraries, no `node:` built-ins, and nothing from outside the folder (not `src/errors.js`, `src/ports/`, `src/log.js` or `src/ids.js`). The rule is one-way: anything may import the domain; the domain imports nothing from outside.
+  - **7a-3. Banned globals:** domain code may not use `Date.now`, `new Date()` with no argument, `Math.random`, `process`, `console`, `fetch`, `setTimeout`, `setInterval`, `globalThis`, dynamic `import(`, or `require(` of anything non-relative.
+  - **7a-4. Tests:** a new file `tests/unit/domain-boundary.test.js` with four checks: (1) the import rule; (2) the banned globals; (3) a self-check that the scan really reads the domain files (it is not passing because it reads nothing); (4) **AC3:** the code in `src/http/` and `src/realtime/` contains no `ownerId` / `owner_id` and no level names. Each check gets a mutation check (break it on purpose, confirm the test fails, restore). No prior test file changes.
+  - **Consequence of check (4) for input validation:** because `src/http/` may not contain level names, the share route cannot validate `level` itself; only the domain knows the levels. An unknown level (for example `"admin"`) is therefore a **domain-rule 400**, answered after 404 and 403, not an input-format 400. A non-member sending it gets 404 and an Editor gets 403. Carried to P4-D7c's status table.
+- **Why:**
+  - **AC1, NFR1:** the Phase 3 scan (`tests/unit/architecture.test.js`, P3-D1) already fails a library required outside `src/adapters/`, so a domain file requiring `pg` already fails; but `../errors`, `../ports/storage` or `node:crypto` pass it. The second rule closes that gap for the domain.
+  - **No `node:` built-ins:** time and ids already enter as values (P4-D2, P4-D6), so nothing needs `node:crypto`; allowing built-ins would need a line drawn built-in by built-in, and `node:fs`, `node:net` and `node:crypto` are how I/O and randomness would enter.
+  - **Nothing from `src/errors.js`:** the domain has its own `DomainError`; the web layer maps it to HTTP (P4-D7c). This answers the must-cover item "domain errors map to HTTP without the domain importing `src/errors.js`".
+  - **NFR2, P4-D6 (7a-3):** NFR1 can be met to the letter ("zero imports") while the domain reads the clock, randomness or the environment through globals that need no import, which breaks plain-value tests. `import(` was the known limit of the Phase 3 scan, and `globalThis` reaches every other global, so both are banned.
+  - **FR1 (7a-1):** one file per P4-D1 term, so the folder reads like the ubiquitous language and the rights table has its own file.
+  - **7a-4:** a new file changes no prior test. `tests/unit/` is Phase 3 code (not frozen by the AC4 guard, which covers the Phase 1-2 folders), but changing it needs approval; a new file needs none. Today `src/http/` and `src/realtime/` hold 7 owner references, which Phase 4 moves into the domain.
+  - **No build change:** the Dockerfile copies all of `src/`, so `src/domain/` needs no new `COPY` (the Phase 3 trap was a new top-level folder).
+  - **Votes (A/B/C):** `src/domain/` and relative-only imports 3-0; one file per concept 2-1 (C: two files); a new test file 1-2 (B and C: extend `architecture.test.js`), chosen by the architect; the AC3 text check came from B; the banned globals came from review.
+- **Considered:**
+  - **7a-1:** (i) one file per concept (chosen); (ii) two files, `document.js` and `errors.js` (fewer files; Document grows to several hundred lines and the rights table hides inside it).
+  - **7a-2:** (i) relative imports inside the folder only (chosen); (ii) also `node:` built-ins (NFR1 names "libraries"; opens a door to I/O and randomness); (iii) also `src/errors.js` (reuses HTTP-flavoured errors; ruled out by the must-cover list).
+  - **7a-3:** (i) scan for banned globals (chosen); (ii) imports only (simpler; the clock and randomness slip in unseen).
+  - **7a-4:** (i) a new test file (chosen); (ii) extend `architecture.test.js` (all import rules in one file; changes a Phase 3 test).
+  - **Unknown level:** a domain-rule 400 (chosen, forced by check (4)); an input-format 400 in the route (the route would need the level names, breaking check (4)).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **A complete proof.** Both scans read text: a forbidden name built at run time (a computed `require`, a global reached through an alias) is not seen. The limit is written in the test file, as in Phase 3.
+  2. **A behavioural AC3 test from the scan.** Check (4) is a heuristic: a permission rule written without the words `ownerId`, `owner_id` or a level name passes it. The real proof of AC3 is the API tests of the P4-D3 status table (P4-D7d).
+  3. **Early input checks on `level`.** An unknown level is answered only after the membership and right checks, so a request with both a bad level and no right gets 403 or 404, not 400.
+  4. **Convenience inside the domain.** No `node:` helpers (for example `node:assert`), no logging, and no clock; everything comes in as values.
+  5. **One file for all import rules.** The library rule stays in `architecture.test.js` and the domain rule is in a new file, so the boundary rules are in two places.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - the domain needs something only a built-in provides (for example hashing): pass it in as a value or a function first; allow that one built-in only by a recorded decision;
+  - Phase 5 adds input validators: `level` format checks may move earlier, with the level list passed to them from the domain;
+  - the AC3 heuristic produces false alarms (an innocent word) or misses a rule found in review: refine the word list or replace it with a structural check;
+  - another layer gets its own import rule (Phase 5 use cases): merge the rules into one test file.
+
+## P4-D7b. Storage port, schema 005 and existing documents
+
+**Affects:** FR2, FR3, FR4, AC2, AC5, AC7, P3-B, P4-D2, P4-D3, P4-D4, P4-D5, P4-D7d. **Status:** final (choice approved: 7b-1 (i), 7b-2 L1, 7b-3 with user deletion (i), 7b-4 (i), 7b-5 (ii), with four changes; every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **7b-1. A plain-data port.** Repositories take and return plain data; they never import the domain. The handler builds the Document with `Document.load(state)` (P4-D2's one construction path) and passes plain values back. Methods (`src/ports/storage.js`, both implementations):
+    - `documents.create({ id, title, ownerId, now })`: a new empty document, `version` 1.
+    - `documents.load(id)`: the row, its grants and the revision summary (`lastRevisionNumber`, `lastRevisionAt`, `lastRevisionVersion`, `lastSavedBy`) in one query, or null.
+    - `documents.saveContent({ id, expectedVersion, content, savedBy, now, revisions })`: the conditional write plus 0-2 revision rows (7b-4); returns the new row, or null when `version` no longer matches or the document is gone.
+    - `documents.changeAccess(id, decide)`: runs `decide(state)` (the domain call) under the row lock and writes the grant change it returns (P4-D5 5c).
+    - `documents.delete(id)`: deletes the document; grants and revisions go with it (P4-D4 4d).
+    - `documents.listForUser(userId)`: summaries (7b-2).
+    - `documents.listAccess(id)`: grants with emails, for the owner's access list.
+    - `revisions.list(docId)` (no content) and `revisions.get(docId, number)`.
+    - `users.findByEmail(email)`.
+    - The owner-conditioned `findOne`, `updateWhere`, `deleteWhere` and `list(where)` are **replaced**: the rules move into the domain, so the conditions go. This changes the Phase 3 contract test file `tests/contract/documents.contract.js`, which goes to P4-D7d for approval.
+  - **7b-2. The list (L1):** a summary query returning `id`, `title`, `updatedAt` for documents the user owns or holds a grant on, newest first. A contract test on both implementations asserts that the list equals exactly the documents where `canRead` is true.
+  - **7b-3. Schema 005** (one migration, one transaction):
+    - `document_access`: `document_id` (cascade on document delete), `user_id` (cascade on user delete), `level` (CHECK `editor` / `viewer`), `granted_at`; primary key (document, user) (the database guard for duplicate grants); index on `user_id`.
+    - `revisions`: `document_id` (cascade on document delete), `number`, `content`, `saved_by` (SET NULL on user delete), `kind` (CHECK `baseline` / `checkpoint` / `before_restore` / `restore`), `restored_from`, `doc_version`, `created_at`; primary key (document, number).
+    - `documents` gains `last_saved_by` (SET NULL on user delete), `last_revision_number`, `last_revision_at`, `last_revision_version`.
+    - **The title rule, identical in the domain and the database:** a title is stored trimmed and is 1 to 200 **code points** long. "Trimmed" uses one explicit character set: the characters JavaScript's `trim()` removes (tab, line feed, vertical tab, form feed, carriage return, space, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF). The domain counts code points (`[...title].length`, not `.length`, which counts UTF-16 units: an emoji is 2) and trims with that set written as a constant. The database uses `char_length` (code points in a UTF-8 database) and `btrim(title, <the same set>)`. CHECK: `title = btrim(title, <set>) AND char_length(title) BETWEEN 1 AND 200`. The migration first runs the same expression as a pre-check and stops with a clear message if any title fails it, changing nothing. 200 is confirmed in P4-D7c.
+    - **Backfill:** every document with `version > 1` gets revision 1, kind `baseline`, holding its current text, saved by its owner, with its `version` and `updated_at` as the time; version-1 documents are empty and get none (P4-D4). `last_saved_by` is set to the owner, and the summary columns to the baseline (or null).
+    - **User deletion (i):** the README "Removing a user" runbook keeps deleting the owner's documents first; its text is updated to say that collaborators lose those documents too. Grants cascade and revision authorship becomes null, so deleting a collaborator no longer fails.
+    - `scripts/wipe-data.sh` adds `document_access` and `revisions` to its TRUNCATE.
+  - **7b-4. Atomic save in one statement:** `saveContent` is one SQL statement: a CTE runs the conditional `UPDATE ... WHERE id = $id AND version = $expected RETURNING`, then inserts the revision rows only from the updated row. A 409 leaves no revision. `RETURNING` gives the **new** values, so the replaced text for a P4-D4 checkpoint comes in as a parameter from the loaded Document; the `version` condition guarantees it is still the stored text (every content change adds 1 to `version`). `changeAccess` uses a real transaction: `BEGIN`, `SELECT ... FOR UPDATE`, load the grants, call `decide`, write, `COMMIT`. The in-memory fake behaves the same; a contract test sends two concurrent shares at 49 collaborators and expects exactly one to succeed.
+  - **7b-5. Pool:** 20 connections per replica (40 for two). The README gets the formula `replicas x pool + about 10 reserved (backup, migrations, psql) <= max_connections` (Postgres default 100, unchanged). A new additive gauge `db_pool_waiting` (requests waiting for a connection); its contract details are in P4-D7c.
+  - **Tests:** a domain unit test and a Postgres test share one case table for titles (an emoji at the 200 limit, a title of only U+3000 or U+00A0, leading and trailing non-ASCII whitespace) and must agree case by case.
+- **Why:**
+  - **7b-1:** the adapter, the fake and the contract tests stay plain-value and free of the domain (one-way dependency, P4-D7a); Phase 5's use cases later take over the glue the handler holds. 3-0 in the proposals.
+  - **7b-2, FR4:** L1 reads three columns per document and never loads content; a bad row fails only when opened (P4-D2 Tradeoff 1). Its cost is a second copy of the read rule ("owner or has a grant") in SQL; the list-equals-`canRead` contract test catches drift.
+  - **7b-3, AC2 and P4-D2:** with one construction path, a stored title that the database accepts but the domain rejects would make that document unloadable. JavaScript and Postgres differ on both counting (UTF-16 units vs code points) and trimming (`trim()` vs `btrim`'s default of spaces only), so the rule is defined once (code points, one explicit set) and written identically in both. The JavaScript `trim()` set is chosen because Phase 2/3 already stored titles trimmed with `trim()`, so existing titles pass. Dev database on 2026-11-19: 1 document, 0 titles over 200.
+  - **Cascades (P4-D3 Tradeoff 3):** today only `sessions` cascades from `users`; without the new cascade and SET NULL, deleting a collaborator would fail. Owner documents are still deleted explicitly by the runbook, never by a silent cascade.
+  - **7b-4, Performance:** one statement keeps a save at two round trips (load, write) and holds a pooled connection for one statement; an explicit transaction would be four to five round trips on the hottest path. Grant changes are rare, so their transaction costs nothing that matters.
+  - **7b-5, P4-D5:** by Little's law at about 2 ms per query (not measured), 10x needs about 16 busy connections: 80% of today's 20, about 40% of 40. `db_pool_waiting` signals P4-D5's "pool runs out" before the 503s from the 2 s connection timeout.
+  - **Existing documents:** every one has an owner (`owner_id` NOT NULL since 002), so no ownerless case exists; the migration runner (`scripts/init-schema.js`) wraps each migration in a transaction, so a failed pre-check changes nothing.
+- **Considered:**
+  - **7b-1:** (i) plain-data port (chosen); (ii) repositories return and accept Documents (thinner handlers; the adapter, fake and contract tests depend on domain classes).
+  - **7b-2:** L1 summary query (chosen); L2 build every Document and filter with `canRead` (one read rule; loads all content, one bad row fails the list); L3 as L2 but skip bad rows (hides broken data).
+  - **Title rule:** one rule in code points with one explicit set (chosen); JavaScript `.length` and `trim()` with Postgres defaults (the mismatch that can make a document unloadable); ASCII-only trimming (simpler set; titles of only U+00A0 or U+3000 would become valid, unlike Phase 2/3).
+  - **User deletion:** (i) keep the runbook rule (chosen); (ii) cascade documents on owner delete (one-line runbook; one `DELETE FROM users` silently erases documents others are working on).
+  - **7b-4:** (i) one-statement CTE (chosen); (ii) explicit transaction for saves (four to five round trips, a connection held across them).
+  - **7b-5:** (i) keep 10 (enough for MVP, 80% at 10x); (ii) 20 per replica, formula, gauge (chosen); (iii) set from the environment (one more setting nobody needs yet).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **One home for the read rule.** The list query holds a second copy of "owner or has a grant"; only the contract test keeps the two in step.
+  2. **Thin handlers.** Until Phase 5, handlers carry the glue: load, build the Document, call the domain, write the result.
+  3. **Unchanged Phase 3 contract tests.** `tests/contract/documents.contract.js` changes because the old methods are replaced (P4-D7d).
+  4. **A simple title rule.** The title rule lives in two places with an explicit character set and code-point counting; changing it means a code change, a migration and the shared test table (adds to P4-D2 Tradeoff 5).
+  5. **Shared documents surviving their owner.** Removing an owner still removes the document for every collaborator, and a removed user's revisions lose their author (null).
+  6. **Connections.** 40 connections are held open by the app, and every new replica adds 20 against `max_connections`.
+  7. **A proven write pattern.** The one-statement save is a SQL pattern not yet tried on this schema; the contract tests must prove that a 409 leaves no revision.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - the list-equals-`canRead` test catches a drift, or the list needs more than summaries (for example a "shared with me" section): reconsider L2 or a list built from the domain;
+  - Phase 5 adds use cases: the glue moves out of the handlers;
+  - `db_pool_waiting` is above zero for more than short bursts, or `replicas x pool` approaches `max_connections` (more replicas): resize, or add a connection pooler (for example PgBouncer);
+  - the title rule must change (length, characters): change domain, migration and the shared test table together;
+  - the market moves to B2B, or users ask to keep shared documents after an owner leaves: ownership transfer instead of deletion;
+  - an audit needs the author of revisions after the user is deleted: keep a tombstone instead of null.
+
+## P4-D7c. Routes, contract changes, client rules, sockets and UI
+
+**Affects:** FR2, FR3, FR4, AC3, AC4, AC5, AC7, C1-C15, R1-R6, P4-D2, P4-D3, P4-D4, P4-D5, P4-D7a, P4-D7b. **Status:** final (choice approved: 7c-1 to 7c-9, with 7c-6 (i) for the normal case and option (b) with Redis down, plus three changes; every field explained back and confirmed by the architect, 2026-11-19).
+
+- **Choice:**
+  - **7c-1. Existing routes, same shapes, new meaning (contract changes):**
+    - `GET /api/docs`: also lists documents shared with the caller (P4-D7b L1); shape unchanged.
+    - `GET /api/docs/:id`: any member may read; a non-member still gets 404 (C3).
+    - `PUT /api/docs/:id`: Owner and Editor; a Viewer gets **403** `{ "error": "Forbidden" }`; the version/409 rule unchanged.
+    - `DELETE /api/docs/:id`: Owner only; other members get **403**.
+    - `POST /api/docs`: a title over **200 code points** (P4-D7b's rule) gets **400** `{ "error": "Title is too long" }`; "Title is required" unchanged.
+  - **7c-2. New routes:**
+    - `GET /api/docs/:id/access/me` -> `{ "level": "owner" | "editor" | "viewer" }`, any member. Forced: the frozen `tests/api/crud.test.js` asserts the exact keys of the document and list shapes, so the caller's level cannot be added to them.
+    - `GET /api/docs/:id/access` (owner) -> `[{ userId, email, level, grantedAt }]`.
+    - `PUT /api/docs/:id/access` `{ email, level }` (owner): grant or change a level.
+    - `DELETE /api/docs/:id/access/:userId` (owner): remove; `DELETE /api/docs/:id/access/me` (members): leave.
+    - `GET /api/docs/:id/revisions` (Owner, Editor) -> `[{ number, kind, restoredFrom, docVersion, createdAt, byMe }]`: no emails (P4-D3: collaborators do not see each other's emails); `byMe` says only whether the caller saved it.
+    - `GET /api/docs/:id/revisions/:n` -> the same fields plus `content`.
+    - `POST /api/docs/:id/revisions/:n/restore` `{ version }` -> the document shape, or 409 when stale (P4-D4 4b). **A restore broadcasts the same `saved { docId, version, hash }` message as a PUT**, so R6b fires in other tabs. *(Amended 2026-11-19, see the amendment note below: a restore's `saved` also carries `restored: true`.)*
+    - Sharing to an email with no account: domain-rule **400** `{ "error": "No account with that email" }`, answered only after 404 and 403, so only the document's owner can probe.
+  - **7c-3. Domain errors to HTTP:** `route()` passes a `DomainError` through instead of turning it into a 503; `error-mapper.js` maps its code with one table (the web layer imports `src/domain/errors.js`, never the reverse). Existing error texts stay byte-identical. Status table:
+
+    | Code (domain) | Status and body |
+    |---|---|
+    | not a member | 404, the existing body |
+    | no right | 403 `{ "error": "Forbidden" }` |
+    | a domain rule (share with the owner, the cap of 50, the owner leaving, unknown level, no account with that email, title too long on create) | 400 with its own message |
+    | stale version | 409, the existing body |
+    | `limit_reached` | the existing 503, `kind=storage` |
+    | `invalid_stored_state` | 500 (7c-4) |
+
+    Order: `401 -> 503 -> 401 -> 400 (input format: id, body types) -> 404 (not a member) -> 403 (member without the right) -> 400 (domain rule) -> 409 -> 503 (version limit)`.
+  - **7c-4. A stored row that breaks an invariant:** 500 `{ "error": "Internal error" }`, logged with the document id and counted as `kind="invariant"`. The domain's `load` raises its own code, `invalid_stored_state`, separate from a create-time 400.
+  - **7c-5. Email probing:** an nginx rate limit on `PUT /api/docs/*/access`, keyed by the session cookie (about 10 per minute, burst 10), answered with 429. The stack test uses a small burst to stay short.
+  - **7c-6. Open sockets (normal case, approved):** one new gateway method, `disconnectFromDoc(docId, userId?)`, in the port and both implementations, sent to every replica through the Redis fan-out (like `disconnectSession`). Without `userId` it disconnects everyone on the document. It is called on: a level change (lowered or raised), a removal, a leave (the leaver's other tabs), and a document delete (every socket on it). The client reconnects and joins again by itself; join decides again (a removed member gets `not_found`, so no real-time; a changed level is stored anew), and the page asks `access/me` again (R9, after this server-initiated disconnect; see the amendment). No new client message.
+  - **7c-6. Redis down (option (b)):** the fan-out reaches only the local replica, so on other replicas a removed member's socket keeps **receiving** live typing (a read leak) and a lowered member's socket keeps relaying edits, until it reconnects. The existing session sweep (every `SESSION_SWEEP_MS`, default 60000 ms, `server.js:26`, scheduled at `server.js:92`; one batched lookup per replica) gets a second batched lookup of the current level for every (user, document) pair joined on that replica, and disconnects every connection whose level is gone or different. If the lookup fails, nobody is disconnected (P2-D3c). This needs `localConnections()` to also return each connection's `userId` and joined documents (a port change, both implementations).
+  - **7c-7. Client rules (`public/doc.html`):**
+    - **R6b:** a tab with no unsaved typing that gets `saved` with an unknown hash re-reads the document (GET).
+    - **R7 (403 on save):** banner "You can no longer edit this document", autosave stops, the text stays on screen, the page becomes read-only.
+    - **R8 (404 on save):** banner "This document is no longer available to you", autosave stops, the text stays on screen to copy.
+    - **R9 (Viewer mode):** on load and after each rejoin the page asks `access/me`; for a Viewer the content is read-only with no autosave, and remote edits still apply (R1). *(Amended 2026-11-19, see below: on load and after a server-initiated disconnect only; if `access/me` fails the page keeps its current mode.)*
+  - **Amendment (2026-11-19, approved by the architect in P4-D7d 7d-6, 7d-7 and the R9 fallback).** Reason: two frozen Phase 2 tests conflict with rules approved here.
+    - **Contract change (additive, socket message `saved`):** a restore broadcasts `saved { docId, version, hash, restored: true }`; a PUT's `saved` stays exactly `{ docId, version, hash }` (pinned by the frozen `tests/api/realtime.test.js:72`). R6b re-reads only when `restored` is true; R6 is unchanged for a PUT's `saved` (pinned by the frozen `tests/api/ui-realtime.test.js` test (d)). R6b therefore no longer repairs a tab that missed deltas, only a tab that missed a restore.
+    - **R9 timing:** the page asks `access/me` on load (before joining) and after a **server-initiated** disconnect only (`reason === 'io server disconnect'`, the path `public/doc.html:507` already takes for logout), which is how `disconnectFromDoc` and the sweep disconnect (7c-6). It does not ask after a network drop: the frozen `tests/api/ui-realtime.test.js` test (e) expects no GET from a dirty tab across a client-side reconnect, and the join ack cannot carry the level (frozen tests assert it equals `{ ok: true }`). A level changed during a network drop is still caught by join (edits dropped) and by R7 on the next save.
+    - **R9 fallback (production behaviour):** if `access/me` fails (503 during a database outage, or a network error), the page keeps its current mode (on first load: editable); a 401 still goes to login. Reason: P2-D3c, a database outage must not end editing; acceptable because the server checks the right on every PUT and R7 handles the 403.
+  - **7c-8. UI:** two new pages, `public/share.html` (owner: access list, grant, change, remove) and `public/history.html` (Owner and Editor: revision list, view, restore), linked from `doc.html`. `doc.html` gains only R6b, R7-R9 and the links; its new code must tolerate the fake DOM (`getElementById` returning nothing for unknown elements).
+  - **7c-9. Metrics (additive, `/metrics/prometheus` only):** `doc_save_conflicts_total{shared="true"|"false"}` (409s; the CRDT trigger, P4-D4) and the gauge `db_pool_waiting` (P4-D7b). The `/metrics` JSON is unchanged: the frozen `tests/api/observability.test.js:87-89` asserts its exact keys (`instance`, `latencyMs`, `requests`, `uptimeSeconds` and their sub-keys), so it cannot take new fields. `app_errors_total` gains the label value `kind="invariant"` (7c-4).
+- **Why:**
+  - **FR2, AC4:** the shared routes and the Editor's PUT let two users co-edit; the existing channel carries their typing (P4-D4 4e).
+  - **FR3, AC5:** the revision routes list, read and restore; restore broadcasts `saved`, so other tabs learn of it through R6b.
+  - **FR4, AC3:** every route asks the domain; the only mapping in the web layer is from error code to status (7c-3), which also answers the must-cover "domain errors map to HTTP without the domain importing `src/errors.js`".
+  - **The frozen tests decide two shapes:** `crud.test.js` fixes the document and list keys (hence `access/me`), and `observability.test.js` fixes the `/metrics` JSON keys (hence Prometheus only). Checked in the code on 2026-11-19.
+  - **7c-4:** a broken stored row is our fault, not the client's, so not 400; 503 would make the client retry a document that will never load; 404 would hide corrupt data.
+  - **7c-5 (P4-D3 Tradeoff 1):** the same nginx pattern as the login limit; one shared limit across replicas.
+  - **7c-6 normal case:** reuses the reconnect and join path that already exists (`doc.html:486-510`) and the fan-out pattern of `disconnectSession`; one decision point (join) for every access change, including a delete and a leave.
+  - **7c-6 Redis down, option (b):** it bounds both leaks to at most 60 s always, whatever the cause of a missed fan-out message (outage, a dropped publish), and needs no "Redis is back" signal. Cost: one extra batched query per replica per minute (2 per minute for two replicas), whose size grows with joined pairs (about 1,000 at MVP, 10,000 at 10x, a primary-key lookup).
+  - **7c-7:** today a 403 or 404 on save shows only `alert('Save failed (403)')`; R7 and R8 keep the draft and say why. R9 keeps a Viewer from typing into a page that can never save.
+  - **7c-8:** keeps most new UI code out from under the frozen fake DOM; each page has one purpose and one right.
+  - **Votes (A/B/C):** shapes unchanged and the error table 3-0; disconnect and rejoin from B; separate pages from B; panels (A, C) not chosen; the read leak with Redis down and the shape constraints were found in review.
+- **Considered:**
+  - **7c-3:** (i) one mapping table (chosen); (ii) each handler catches and maps (five or more copies; breaks the Phase 3 test that handlers write no error statuses).
+  - **7c-4:** (i) 500 with `kind="invariant"` (chosen); (ii) 503 (endless retries); (iii) 404 (hides corrupt data).
+  - **7c-5:** (i) nginx limit (chosen); (ii) a counter in the app (a separate limit per replica); (iii) no limit.
+  - **7c-6 normal case:** (i) disconnect and rejoin (chosen); (ii) an `access_changed` message and an in-place update (one more message, more client code); (iii) leave the room only (no handling of a lowered level).
+  - **7c-6 Redis down:** (a) when Redis comes back, each replica re-checks its sockets once (no steady cost; needs a "fan-out restored" signal from the adapter, a port change, and does not cover a single dropped publish); (b) the 60 s sweep re-checks with one batched lookup per replica (chosen); (c) accept and record (the leak lasts until reconnect, which may be hours).
+  - **7c-7:** R7-R9 (chosen); keep the alert (crude, no read-only mode).
+  - **7c-8:** (i) two pages (chosen); (ii) panels inside `doc.html` (more code under the frozen fake DOM); (iii) API only (users cannot share in practice).
+  - **7c-9:** Prometheus only (chosen); both endpoints (breaks the frozen JSON test); no conflict counter (the CRDT trigger has no data).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **The Phase 1-3 meaning of the existing routes.** List and GET now include shared documents, PUT and DELETE can answer 403, and POST can answer "Title is too long"; shapes are kept, behaviour is not.
+  2. **One request per page load.** The caller's level needs `access/me` on load and after every rejoin, because the frozen tests fix the document shape.
+  3. **Full protection against email probing.** About 10 checks per minute per session remain possible.
+  4. **Uninterrupted live editing on access changes.** Every access change briefly disconnects the affected sockets (all of them on a delete); a lowered member with unsaved typing gets 403 on the next save (R7, text kept).
+  5. **A strict live revoke with Redis down.** With option (b), a removed member may keep receiving live typing, and a lowered member keep relaying edits, for up to 60 s; the PUT stays guarded, so nothing is stored.
+  6. **Who wrote what.** Editors see only "mine" or "not mine" in history, never names or emails.
+  7. **A small UI.** Two more pages to keep working, and `doc.html` JavaScript grows under the frozen fake DOM.
+  8. **A self-healing document.** A row that breaks an invariant answers 500 until someone repairs it.
+  9. **Metrics in one place.** The new metrics are only in Prometheus, not in the `/metrics` JSON.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - Phase 5 adds DTOs and input validators: the 400 classes and bodies may be reorganised, and `level` checked earlier;
+  - the list needs the caller's level or a "shared with me" marker: a new list route, since the frozen shape cannot change;
+  - real users hit the 429, or probing is seen despite the limit;
+  - the sweep's batched lookup grows slow (many joined pairs), or reconnect bursts after access changes show in the metrics: move to a push-only design with option (a) as the fallback;
+  - users ask to see who edited what: reopen the P4-D3 privacy choice;
+  - the frozen Phase 1-2 tests are retired or their baseline moves: put the level into the GET response;
+  - `doc_save_conflicts_total{shared="true"}` shows collisions are common: P4-D4's CRDT trigger.
+
+## P4-D7d. Prior tests and the AC4 guard
+
+**Affects:** AC7 (and AC1-AC6 through the proof table), P3-C (the AC4 guard), P4-D4 4c, P4-D7c (R6b, R9). **Status:** final (choice approved: 7d-1 (i), 7d-2 (i), 7d-3 (i), 7d-4, 7d-5 (c), 7d-6 (α), 7d-7 (i) and the R9 fallback as production behaviour; every field explained back and confirmed by the architect, 2026-11-19). 7d-6 and 7d-7 amend P4-D4 4c and P4-D7c, each with a dated amendment note.
+
+- **Choice:**
+  - **7d-1. Frozen Phase 1-2 files:** none changes. The guard `tests/unit/prior-tests-unchanged.test.js` and its baseline `296990d` stay. Phase 4 stays compatible whenever no grant exists, and its tests live in new files. If the full run shows that a frozen file truly must change, that one file comes to the architect as its own recorded decision; no exception mechanism is built in advance.
+  - **7d-2. Phase 3 tests that change** (not frozen, changed with approval), edited in place with a written mapping "old claim -> the test that now proves it", the diff shown per sub-phase; no claim is dropped, only moved:
+
+    | File | Tests | Why it changes |
+    |---|---|---|
+    | `tests/contract/documents.contract.js` | 10 | its methods are replaced (P4-D7b) |
+    | `tests/unit/handlers-docs.test.js` | 8 | handlers call the domain; the 2147483647 answers keep their meaning, the rule moves to domain tests |
+    | `tests/unit/realtime-handlers.test.js` | 9 | join asks the domain, edits check the stored right, the sweep also checks access |
+    | `tests/fakes/memory-storage.js`, `tests/fakes/memory-realtime.js` | - | test doubles implementing the new port methods |
+
+  - **7d-3. A second guard,** new file `tests/unit/phase3-tests-unchanged.test.js`: the Phase 3 test files are frozen against `d651e63` except an explicit allow-list (the 7d-2 files, each with its reason; the allow-list is part of the approval). A second check fails if any test file contains `.skip`, `{ skip`, `.todo` or `.only`. The Phase 3 guard is not touched.
+  - **7d-4. AC proof (all new files):**
+
+    | AC | Proof |
+    |---|---|
+    | AC1 | `tests/unit/domain-boundary.test.js` (P4-D7a) |
+    | AC2 | domain unit tests for every invariant; the shared title table against Postgres (P4-D7b) |
+    | AC3 | API tests of the full P4-D3 rights table and the status order; the text check (P4-D7a) |
+    | AC4 | a new test: two **different** users (owner and Editor, signed in through the fake WorkOS) co-edit live through nginx across both replicas, including a collision that gets 409 (the frozen tests used two tabs of one user) |
+    | AC5 | API tests: list, read, restore (`before_restore`, stale restore 409, other tabs informed) |
+    | AC6 | the domain unit suite; NFR3: one assertion that the domain test file runs in under 1 s |
+    | AC7 | the full `npm test` passes, both guards pass, no skips |
+
+    New stack tests also cover the share rate limit, disconnect on a level change, leave and delete, and the Redis-down sweep (the test stack sweeps every 2 s, `tests/helpers/compose.js:34`, so no frozen file changes).
+  - **7d-5. The runner (option (c)):** (a) **count floors**: `tests/run.js` reads each group's node:test summary (`# tests`, `# pass`, `# fail`, `# skipped`, `# todo`) and fails the run when a group's count is below its floor in a committed file `tests/test-counts.json` (Phase 3 baseline: unit 77, docs 2, api 89, load 3, stack 30), or when any group reports a failure, a skip or a todo; the floors only rise (Phase 4 raises them at its end); (b) **freeze the runner**: `tests/run.js` and the `scripts` of `package.json` are added to the 7d-3 guard against `d651e63`, changed only through the allow-list; (c) **both (chosen)**: (b) makes every runner change visible, (a) catches the effect of an approved change that still drops tests. The Phase 4 change to `tests/run.js` that adds (a) is itself on the allow-list.
+  - **7d-6. R6b against the frozen test (option (α)):** the frozen `tests/api/ui-realtime.test.js` test (d) asserts that a clean tab **ignores** `saved` with a hash not in its lineage (it keeps showing "x"), which is R6's Phase 2 rule; R6b as approved in P4-D4 4c (re-read on any unknown hash) makes that test fail. The frozen `tests/api/realtime.test.js:72` also asserts the exact payload of a PUT's `saved` (`{ docId, version, hash }`). Options: (α) a restore broadcasts `saved { docId, version, hash, restored: true }`; a PUT's `saved` is unchanged; R6b re-reads only when `restored` is true, and R6 is unchanged otherwise; (β) change frozen test (d) (its own decision under 7d-1); (γ) a separate `restored` socket message (the option rejected in P4-D4 4c). **(α) is chosen and recorded as an additive contract change to the `saved` socket message** (P4-D7c amendment).
+  - **7d-7. R9 timing against the frozen test (option (i)):** the frozen test (e) counts every GET of a dirty tab across a client-side reconnect and expects none; R9 as approved in P4-D7c ("after each rejoin the page asks `access/me`") adds one. The join ack cannot carry the level either: frozen tests assert it equals exactly `{ ok: true }`. Options: (i) the page asks `access/me` on load (before joining) and after a **server-initiated** disconnect only (`reason === 'io server disconnect'`, the path `doc.html:507` already takes for logout), which is exactly how `disconnectFromDoc` and the sweep disconnect; after a network drop it does not ask, and a level changed meanwhile is caught by join (edits dropped) and by R7 on the next save; (ii) change frozen test (e). **(i) is chosen** (P4-D7c amendment).
+  - **R9 fallback (point 1 of the architect's review):** if `access/me` fails (503 during a database outage, or a network error), the page keeps its current mode (on first load: editable); a 401 keeps today's go-to-login rule. This is **production behaviour, not needed by the frozen tests**: in those tests `access/me` reaches the real API and succeeds. The reason is P2-D3c: a database outage must not end editing, and saves already keep the draft and retry. It is acceptable because the server enforces the right on every PUT and R7 handles the 403.
+- **Why:**
+  - **AC7:** no frozen file changes, and the guard is the proof; sharing only changes behaviour when a grant exists, and no frozen test creates one (checked 2026-11-19: ownership, real-time, UI, title and wipe tests). New behaviour gets new files.
+  - **Two frozen tests constrain the client rules:** test (d) pins R6 (ignore an unknown hash) and test (e) pins "no GET while dirty"; the join ack and the PUT `saved` payload are pinned to exact shapes. 7d-6 (α) and 7d-7 (i) keep every one of them true without touching the frozen file.
+  - **7d-2, 7d-3:** "prior tests change only with approval" becomes a failing test instead of a review habit; the mapping keeps every Phase 3 claim proven somewhere.
+  - **7d-5:** the known Phase 3 gap (`phase3-summary.md` section 5): nothing guards the runner, so a change that skips a group or a glob that matches nothing is caught only by review, and Phase 4 touches the runner. Counts are read from node:test's own summary, so a file that crashes before registering tests also lowers the count.
+  - **AC4 proof:** the worksheet's AC4 says two different users; the frozen tests prove only two tabs of one user.
+  - **Votes (A/B/C):** change no frozen file and keep the baseline 3-0; new files 3-0; the second guard, the runner floors and the two frozen-test conflicts came from review.
+- **Considered:**
+  - **7d-1:** (i) change none (chosen); (ii) an exception list in the guard now (ready if needed; invites exceptions); (iii) move the baseline (weakens AC7; rejected 3-0).
+  - **7d-2:** (i) edit in place with a mapping (chosen); (ii) keep the old port methods so the tests run unchanged (dead code kept for tests).
+  - **7d-3:** (i) a second guard with an allow-list and a skip check (chosen); (ii) review only.
+  - **7d-5:** (a) count floors (the check lives in the runner it guards); (b) freeze the runner (does not catch an approved change that still drops tests); (c) both (chosen).
+  - **7d-6:** (α) a `restored` flag on a restore's `saved` (chosen); (β) change frozen test (d); (γ) a separate `restored` message.
+  - **7d-7:** (i) ask `access/me` only on load and after a server-initiated disconnect (chosen); (ii) change frozen test (e).
+- **Tradeoff (confirmed by the architect, 2026-11-19):** Given up:
+  1. **Freedom in client rules.** Frozen Phase 2 tests pin R6 and "no GET while dirty", so R6b and R9 are narrower than first approved: R6b reacts only to restores, and R9 refreshes the level only on load and after a server-initiated disconnect (a level changed during a network drop is caught by join and R7, not by R9).
+  2. **R6b no longer repairs a tab that missed deltas, only a tab that missed a restore.** A tab that silently missed deltas still resyncs at the next mismatched delta (R2), as in Phase 2/3.
+  3. **One message shape.** A restore's `saved` carries `restored: true`, which a PUT's does not: an additive change to the socket contract.
+  4. **Phase 3 tests as written.** Three Phase 3 test files and two fakes change; only the mapping shows that every claim is still proven.
+  5. **Two guards and a floors file to maintain.** Every approved change to a Phase 3 test, `tests/run.js` or the `package.json` scripts means an allow-list entry (including Phase 4's own change that adds the floors), and the floors must be raised at the end of each phase.
+  6. **Full-run time.** The new stack tests (an estimated 5-20 s each) likely push `npm test` past 20 minutes; P3-A comes back to the architect with the per-group table when it does.
+  7. **A strict R9 on a failing `access/me`.** If the check fails (database outage, network error), the page keeps its current mode, so a just-lowered member may still type locally; the server's 403 and R7 stop the save.
+- **Revisit when (confirmed by the architect, 2026-11-19):**
+  - the full run shows a frozen file that truly must change: that file comes as its own decision;
+  - Phase 5 starts: the Phase 4 tests are frozen in turn (a new baseline commit), and the allow-lists are emptied;
+  - the frozen Phase 1-2 tests are retired or re-baselined: R6b and R9 can be widened back (re-read on any unknown hash, refresh after every rejoin);
+  - the full run passes 20 minutes: bring P3-A back with the per-group table;
+  - a group's count drops without a reason, or the floors become a routine edit: review the runner change behind it.
