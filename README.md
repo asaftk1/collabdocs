@@ -89,7 +89,7 @@ WorkOS AuthKit handles sign-in and sign-up (email/password and Google); it is th
 The app does not hear about users deleted, or sessions revoked, in the WorkOS dashboard: such a user keeps access through their CollabDocs session for up to 7 days. To remove a user completely:
 
 1. Delete the user in the WorkOS dashboard (Users), so they cannot sign in again.
-2. Remove them from CollabDocs; this deletes their documents and sessions (documents first, because each document needs its owner). Replace the email:
+2. Remove them from CollabDocs; this deletes their documents and sessions (documents first, because each document needs its owner). **Collaborators lose those documents too:** a document goes with its owner, including its access list and revision history. The user's own grants on other people's documents are removed with the user row, and revisions they saved stay, without an author (Phase 4). Replace the email:
 
 ```
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v email="person@example.com"' <<'SQL'
@@ -104,7 +104,7 @@ The user's sessions are deleted with the user row; their open editor tabs lose t
 
 ### Wipe data (one-off, P2-E13)
 
-`scripts/wipe-data.sh` deletes every user, session and document, after a backup. Run it with the stack's database up:
+`scripts/wipe-data.sh` deletes every user, session and document (with its grants and revisions), after a backup. Run it with the stack's database up:
 
 ```
 docker compose run --rm --no-deps backup sh /scripts/wipe-data.sh --yes
@@ -128,6 +128,7 @@ It first writes `BACKUP_DIR/manual/collabdocs-pre-wipe-<time>.dump` (session row
 | Check one replica | `curl http://localhost:3000/_replica/app1/healthz` and `.../_replica/app2/healthz` |
 | Docker's view | `docker compose ps -a` shows `healthy` or `unhealthy` per service (it uses `/healthz`). Docker only reports this; it never restarts a container because it is unhealthy. |
 | Numbers | `curl http://localhost:3000/_replica/app1/metrics` returns, per replica, `requests.total`, `requests.errors` (responses with status 500 or above), and the overall p95 latency in ms over the last 1,000 requests. `/healthz` and `/metrics` calls are not counted. Counters reset when the replica restarts. Add the two replicas together by hand. |
+| Database connections | Each replica holds a pool of up to 20 Postgres connections. Keep `replicas x 20 + about 10 (backup, migrations, psql) <= max_connections` (Postgres default 100, so up to 4 replicas). `db_pool_waiting` on `/metrics/prometheus` counts requests waiting for a connection; above zero for more than short bursts, the pool is too small (P4-D7b). |
 | Logs | `docker compose logs app1 app2`: one JSON object per line with `ts`, `level`, `instance`, `method`, `path`, `status` and `durationMs` for each request, plus startup, shutdown and storage-error lines. |
 
 ### Monitoring (Phase 2)

@@ -4,8 +4,9 @@
 # 1. pg_dump of the whole database to $BACKUP_ROOT/manual/collabdocs-pre-wipe-<UTC time>.dump (session rows
 #    excluded, as the hourly backups, P2-S9 V4). The manual/ folder is never pruned by backup.sh.
 # 2. The dump is checked with pg_restore --list. Nothing is wiped unless the dump exists and is readable.
-# 3. One transaction empties documents, sessions and users. Documents must go with their owners
-#    (documents.owner_id references users without ON DELETE); the schema and schema_migrations are kept.
+# 3. One transaction empties documents (with their grants and revisions, document_access and revisions,
+#    Phase 4), sessions and users. Documents must go with their owners (documents.owner_id references users
+#    without ON DELETE); the schema and schema_migrations are kept.
 # Connection settings come from the standard PG* variables of the backup service.
 set -u
 
@@ -45,7 +46,7 @@ fi
 mv "$tmp" "$final" || { rm -f "$tmp"; log error "cannot rename the dump; nothing was wiped"; exit 1; }
 log info "backup written: $final"
 
-if ! psql -v ON_ERROR_STOP=1 -c "BEGIN; TRUNCATE documents, sessions, users; COMMIT;" >/dev/null; then
+if ! psql -v ON_ERROR_STOP=1 -c "BEGIN; TRUNCATE document_access, revisions, documents, sessions, users; COMMIT;" >/dev/null; then
   log error "wipe failed; the data is unchanged (one transaction). Backup: $final"
   exit 1
 fi

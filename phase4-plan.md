@@ -190,6 +190,9 @@ Method: the frozen load test (`tests/load/load.test.js`, its own stack, load gen
 - All runs passed (limit 200 ms); no 409, no 5xx.
 - **Noise:** one run can sit up to about 1.3x above the median (14.3 vs 11.1 ms at 400/s); the 10 s windows spread up to about 1.5x (7.3-10.9 ms). The earlier handoff figure (6.1 / 7.2 ms, rate not stated, measured on another day) is about 40% below every run here, so the machine's state between days moves the number by more than the noise within a session.
 - **The 4c comparison uses the same method** (three runs, median of the 60 s `writeLatencyMs.p95` per rate). P4-D5's "roughly doubles" trigger is judged on those medians, never on one run or a 10 s window.
+- **Measurement rule (architect, 2026-11-19, after 4a):**
+  - **4c:** compare against this baseline with the same method. Only if the 4c median is **1.5x the baseline or more at either rate**, do paired runs in one session (three on the 4a commit `007fa97`, three on the 4c code) and judge the "doubles" trigger on that ratio.
+  - **4e:** always do the paired runs (the 4a commit against the as-built code, same session); that is the final before/after.
 
 ## 4b. Decision 2 (FINAL 2026-11-19: recorded as P4-D2 in `architecture-decisions.md`)
 
@@ -394,7 +397,7 @@ Rules for every sub-phase: each AC has at least one automated test (P4-D7d 7d-4)
 | AC | Test (file) | Group | Mutation check |
 |---|---|---|---|
 | AC1 | import rule, banned globals, scan self-check (`tests/unit/domain-boundary.test.js`) | unit | add `require('node:crypto')`, `Date.now()`, `import(` to a domain file |
-| AC2 | every invariant of Document, Title, Revision throws a `DomainError` (`tests/unit/domain-document.test.js`); shared title case table on Postgres (`tests/contract/title-rule.contract.js` via the Postgres run) | unit, stack | count `.length` instead of code points; drop the CHECK |
+| AC2 | every invariant of Document, Title, Revision throws a `DomainError` (`tests/unit/domain-document.test.js`); shared title case table on Postgres (a case in `tests/contract/documents.contract.js`, via the Postgres run; replaces the separate `title-rule.contract.js`, see 8.2 point 2) | unit, stack | count `.length` instead of code points; drop the CHECK |
 | AC3 | full P4-D3 rights table x every route, and the status order (`tests/api/sharing-rights.test.js`); the text check in `domain-boundary.test.js` | api, unit | put an owner check back into a handler; swap 403 and 404 in the mapper |
 | AC4 | two different users (owner + Editor, fake WorkOS) co-edit live through nginx across both replicas, plus a collision that gets 409 (`tests/stack/co-edit-two-users.test.js`) | stack | relay Editor edits as if Viewer |
 | AC5 | list, read, restore with `before_restore`, stale restore 409, other tabs get `saved` with `restored: true` (`tests/api/revisions.test.js`); P4-D4 2b triggers (time, change of saver, 1-min floor, never version 1, no duplicate) in domain unit tests | api, unit | record the new text instead of the replaced text; drop the `restored` flag |
@@ -444,6 +447,15 @@ Details inside the existing decisions (not new decisions):
 - **D.** `unshare` that targets the owner is a domain-rule 400, code `cannot_remove_owner`.
 - **E.** Granting `owner` or any unknown level is one code, `invalid_level` ("Level must be editor or viewer").
 - **F.** `no_account` is decided inside `Document.share()`: the handler passes a `null` target when the email lookup finds nobody, so the 404 -> 403 -> 400 order stays in the domain.
+
+### 8.2 Sub-phase 4b: details settled by the architect (2026-11-19)
+Details inside the existing decisions (not new decisions):
+1. **Old and new port methods side by side.** The handlers still call `findOne`, `updateWhere`, `deleteWhere` and `list(where)`, so 4b adds the P4-D7b methods next to them; **4c removes the old methods** with their contract cases and the old-claim -> new-test mapping.
+2. **New contract cases live in `tests/contract/documents.contract.js`** (on the allow-list), replacing the separate `title-rule.contract.js` of section 7.1. Reason: a new contract file would need the guarded Phase 3 runners `tests/contract/postgres.run.js` and `tests/unit/contracts.test.js` to change; in the existing file the cases run on both implementations with no guarded file changed.
+3. **Only the list-equals-`canRead` contract case imports the domain** (`Document.load(state).canRead`). Reason: comparing the list query with a hand-written "owner or has a grant" would only compare it with a third copy of the rule; the drift 7b-2 guards against is between the query and the domain. The adapter and the fake never import the domain.
+4. **Temporary behaviour between the 4b and 4c commits:** `POST /api/docs` with a title over 200 code points answers 503 (the database CHECK), until 4c answers it with the domain's 400 "Title is too long". No frozen test sends such a title.
+5. **`poolWaiting()` on the Storage port** (read-only; both implementations; the contract file), exposed as the gauge `db_pool_waiting` on `/metrics/prometheus` only.
+6. **One clock for stored times:** every stored time of a document, grant and revision (`created_at`, `updated_at`, `granted_at`, revision `created_at`, `last_revision_at`) comes from the app-supplied `now`, never the database's `now()`, so `createdAt <= updatedAt` always holds (contract case). Until 4c, the Phase 3 `create` without `now` and `updateWhere` use the app process's clock.
 
 Orchestration (AI Agentic Coding patterns): each sub-phase is a Plan-then-Execute loop; after implementation, an independent reviewer (a fresh agent given only the code and the decision records, not my conclusions) checks the diff against the records before the diff goes to the architect; 4e uses a Sequential Pipeline (as-built diagram approved first, then the summary). Not parallelised: 4b-4d touch overlapping handler and test files, and each needs the architect's approval in turn.
 

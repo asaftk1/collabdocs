@@ -61,6 +61,17 @@ function createMetrics({ authProvider }) {
       this.set(connections());
     }
   });
+  // Phase 4 (P4-D7b 7b-5, P4-D7c 7c-9): additive, /metrics/prometheus only. Requests waiting for a database
+  // connection: above zero for more than short bursts means the pool is too small (P4-D5 Revisit when).
+  let poolWaiting = () => 0;
+  new promClient.Gauge({
+    name: 'db_pool_waiting',
+    help: 'Requests waiting for a database connection on this replica',
+    registers: [registry],
+    collect() {
+      this.set(poolWaiting());
+    }
+  });
   for (const kind of ['storage', 'unhandled']) appErrors.inc({ kind }, 0);
   for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result, provider: authProvider }, 0);
   pubsubErrors.inc(0);
@@ -85,6 +96,9 @@ function createMetrics({ authProvider }) {
     },
     connectionSource(fn) {
       connections = fn;
+    },
+    poolWaitingSource(fn) {
+      poolWaiting = fn;
     },
     async render() {
       return { contentType: registry.contentType, body: await registry.metrics() };

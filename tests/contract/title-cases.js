@@ -22,5 +22,15 @@ module.exports = [
   { name: '201 ASCII characters', value: 'a'.repeat(201), of: 'title_too_long', validStored: false },
   { name: '200 emoji (400 UTF-16 units) at the limit', value: emoji.repeat(200), of: emoji.repeat(200), validStored: true },
   { name: '201 emoji', value: emoji.repeat(201), of: 'title_too_long', validStored: false },
-  { name: '200 characters after trimming', value: '  ' + 'b'.repeat(200) + '\u3000', of: 'b'.repeat(200), validStored: false }
+  { name: '200 characters after trimming', value: '  ' + 'b'.repeat(200) + '\u3000', of: 'b'.repeat(200), validStored: false },
+  // One trailing case per character that trim() removes (4b reviewer finding 3), generated from JavaScript's
+  // own trim(), not from the domain's constant or the migration's set, so a typo in either fails a case.
+  ...Array.from({ length: 0x10000 }, (_, cp) => String.fromCharCode(cp))
+    .filter((ch) => ch.trim() === '')
+    .map((ch) => ({
+      name: 'trailing U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'),
+      value: 'x' + ch,
+      of: 'x',
+      validStored: false
+    }))
 ];

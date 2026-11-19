@@ -72,6 +72,7 @@ const realtime = createSocketIoGateway({ fanout: redis });
 const identity = createWorkosProvider({ ...config.workos, metrics });
 const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, documents: storage.documents, log });
 metrics.connectionSource(() => realtime.connectionCount());
+metrics.poolWaitingSource(() => storage.poolWaiting());
 
 // ----- 4. createApp(deps) -----
 const app = createApp({
