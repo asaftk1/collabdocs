@@ -72,9 +72,9 @@ test('AC2: every invariant of a loaded Document throws invalid_stored_state', ()
 });
 
 test('AC2: create checks the title (400 codes), starts empty at version 1, and emits DocumentCreated', () => {
-  assert.throws(() => Document.create({ id: 'd2', title: ' \u3000 ', ownerId: 'owner', now: T0 }), code('title_required'));
-  assert.throws(() => Document.create({ id: 'd2', title: 'x'.repeat(201), ownerId: 'owner', now: T0 }), code('title_too_long'));
-  const d = Document.create({ id: 'd2', title: '  New  ', ownerId: 'owner', now: T0 });
+  assert.throws(() => Document.create({ id: 'd2', title: ' \u3000 ', creatorId: 'owner', now: T0 }), code('title_required'));
+  assert.throws(() => Document.create({ id: 'd2', title: 'x'.repeat(201), creatorId: 'owner', now: T0 }), code('title_too_long'));
+  const d = Document.create({ id: 'd2', title: '  New  ', creatorId: 'owner', now: T0 });
   assert.deepEqual([d.title, d.content, d.version, d.collaborators.length, d.lastRevisionNumber], ['New', '', 1, 0, null]);
   assert.deepEqual(d.pullEvents().map((e) => ({ ...e })), [{ type: 'DocumentCreated', docId: 'd2', actorId: 'owner', occurredAt: T0 }]);
   assert.deepEqual(d.pullEvents(), [], 'pullEvents clears the list');
@@ -163,6 +163,14 @@ test('AC5 restore: Owner and Editor only; stale version is 409; the limit is 503
   assert.deepEqual(d.pullEvents(), []);
 });
 
+test('toRecord: the aggregate\'s own fields as plain data (copies), without grants or the revision summary', () => {
+  const d = Document.load(state());
+  const r = d.toRecord();
+  assert.deepEqual(r, { id: 'd1', title: 'Plan', ownerId: 'owner', content: 'good text', version: 5, createdAt: T0, updatedAt: T0 });
+  r.createdAt.setTime(0);
+  assert.equal(d.createdAt.getTime(), T0.getTime());
+});
+
 test('the aggregate cannot be changed from outside: getters return copies', () => {
   const d = Document.load(state());
   d.updatedAt.setTime(0);
@@ -183,7 +191,7 @@ test('P4-D6 6c: each of the seven events carries exactly its approved keys (ids 
     DocumentRestored: ['restoredFrom', 'revisionNumbers', 'version'],
     DocumentDeleted: []
   };
-  const d = Document.create({ id: 'd3', title: 'T', ownerId: 'owner', now: T0 });
+  const d = Document.create({ id: 'd3', title: 'T', creatorId: 'owner', now: T0 });
   d.save('owner', 'a', 1, at(MIN));
   d.share('owner', 'ed', 'viewer', T0);
   d.share('owner', 'ed', 'editor', T0);

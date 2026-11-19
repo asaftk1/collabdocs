@@ -1886,6 +1886,20 @@ flowchart TB
   - Bugs keep passing `test:unit` and failing only in the Docker tests (or reach production), because a real adapter behaves differently from its in-memory implementation. The unit suite then gives false confidence and the contract tests are not enough.
   - Running only `test:unit` before a commit becomes a habit and the Docker tests get skipped, so the split weakens the quality gate instead of helping.
   - The full run (≈ 15 min, a little more with the new tests) becomes a real bottleneck for development or CI, for example past about 20 min, so splitting is not enough and the Docker tests need to run in parallel (separate CI runners) or be shortened.
+- **Revisit note (2026-11-19, Phase 4b; architect's decision):** the third trigger ("past about 20 min") fired: the full `DEPLOY_SOURCE=worktree npm test` at the end of sub-phase 4b took **about 1207 s (20.1 min)**, all groups passing.
+
+  | Group | Tests (floor) | Time | End of 4a |
+  |---|---|---|---|
+  | unit | 126 (77) | 0.7 s | 0.6 s |
+  | docs | 2 (2) | 0.1 s | 0.1 s |
+  | test stack up | - | about 14 s | about 14 s |
+  | api | 89 (89) | 11.8 s | 11.8 s |
+  | load | 3 (3) | 349.0 s | 349.0 s |
+  | stack | 33 (30) | 825.6 s | 801.4 s |
+  | teardown | - | about 6 s | about 6 s |
+  | **total** | | **about 1207 s** | about 1180 s |
+
+  Load and stack are 97% of the time; the three new 4b stack tests add about 36 s. **Decision: option (a), keep `npm test` as it is for Phase 4** (options considered: (a) keep; (b) a quick `npm test` beside the full one, which changes the guarded `package.json` scripts; (c) the load group once per phase, which saves about 6 min per run but 4c's p95 check needs those runs). Inside a sub-phase only the touched groups run (`phase4-plan.md` section 8.0), so the full run happens only at the end of 4c, 4d and 4e. **New concrete trigger:** revisit at the start of Phase 5, or when the full run passes **about 25 minutes**, whichever comes first.
 - **As built (3a-3e):**
   - `npm run test:unit` = `node --test "tests/unit/*.test.js"`; the shared contract files run inside it (`tests/unit/contracts.test.js`), so no separate `tests/contract` glob is needed. `npm test` (`tests/run.js`) runs it first, prints its time, and stops before any stack starts if it fails or takes more than 30 s.
   - **NFR2 measured (3e):** 77 unit tests; 10 runs of `npm run test:unit`, wall clock including npm start-up: median 569 ms, maximum 614 ms (536-614 ms). End of Phase 2: the only automated check of the app was the full `npm test`, about 15 min. The full `DEPLOY_SOURCE=worktree npm test` in 3e took **1194 s (19.9 min)**, against about 15 min at the end of Phase 2: it grew, as this decision's Tradeoff expected (the time per group was not measured; the new Docker work is the two contract runs, each starting a container in the test stack; run-to-run variation of the monitoring test's alert wait is also large: `HighErrorRate` fired after 76-97 s across the Phase 2 and 3 runs), and it is now **at this decision's revisit threshold ("past about 20 min")**. **Architect's decision (2026-11-17): a note only, no action now;** at the next full run (start of Phase 4) measure the time per group, so the trigger rests on data.

@@ -44,6 +44,6 @@ test('memory: fault switch: down fails every call, failNext fails only the next 
   await storage.ping();
   storage.failNext(2);
   await assert.rejects(storage.ping(), StorageUnavailableError);
-  await assert.rejects(storage.documents.list({ ownerId: 'x' }), StorageUnavailableError);
-  assert.deepEqual(await storage.documents.list({ ownerId: 'x' }), []);
+  await assert.rejects(storage.documents.listForUser('x'), StorageUnavailableError);
+  assert.deepEqual(await storage.documents.listForUser('x'), []);
 });

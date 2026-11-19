@@ -73,7 +73,12 @@ function accessLog({ log, metrics, stats }) {
       }
       if (!probePaths.has(reqPath)) {
         stats.record(res.statusCode, ms);
-        metrics.recordHttp({ method: req.method, route: routeLabel(req), status: res.statusCode, seconds: ms / 1000 });
+        const http = { method: req.method, route: routeLabel(req), status: res.statusCode, seconds: ms / 1000 };
+        // Phase 4 (4c point 3): a PUT answered 409 carries whether the document is shared.
+        if (res.locals.saveConflict) {
+          http.saveConflict = res.locals.saveConflict;
+        }
+        metrics.recordHttp(http);
         const result = res.locals.loginResult;
         if (result) {
           metrics.recordLogin(result, Math.max(0, ms - (res.locals.workosMs || 0)) / 1000);

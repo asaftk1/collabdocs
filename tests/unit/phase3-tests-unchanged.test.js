@@ -19,9 +19,10 @@ const allowed = {
   'tests/contract/documents.contract.js': 'its port methods are replaced by the plain-data port (P4-D7b 7b-1), 4b',
   'tests/fakes/memory-storage.js': 'the in-memory storage implements the new port methods (P4-D7b), 4b',
   'tests/unit/handlers-docs.test.js': 'handlers call the domain; the 2147483647 answers keep their meaning (P4-D2), 4c',
-  'tests/unit/realtime-handlers.test.js': 'join asks the domain, edits check the stored right, the sweep re-checks access (P4-D5, P4-D7c), 4d',
+  'tests/unit/realtime-handlers.test.js': '4c: documents.create needs now; 4d: join asks the domain, edits check the stored right, the sweep re-checks access (P4-D5, P4-D7c)',
   'tests/fakes/memory-realtime.js': 'the in-memory gateway implements disconnectFromDoc and the richer localConnections (P4-D7c 7c-6), 4d',
-  'tests/run.js': 'the count floors read from tests/test-counts.json (P4-D7d 7d-5 (a)), 4a'
+  'tests/run.js': 'the count floors read from tests/test-counts.json (P4-D7d 7d-5 (a)), 4a',
+  'tests/unit/contracts.test.js': 'its fault-switch test called documents.list(where), removed in 4c; now listForUser, same claim (4c point 2, approved 2026-11-19)'
 };
 
 // The one named exception to the skip check (4a point A): the opt-in staging group skips itself when the

@@ -72,14 +72,26 @@ function createMetrics({ authProvider }) {
       this.set(poolWaiting());
     }
   });
+  // Phase 4 (P4-D4 4e, P4-D7c 7c-9): 409s of PUT, split by whether the document has collaborators; the CRDT
+  // trigger. Fed by recordHttp({ ..., saveConflict: { shared } }) from the access log (4c point 3).
+  const saveConflicts = new promClient.Counter({
+    name: 'doc_save_conflicts_total',
+    help: 'Saves answered 409 (version conflict), by whether the document is shared',
+    labelNames: ['shared'],
+    registers: [registry]
+  });
+  for (const shared of ['true', 'false']) saveConflicts.inc({ shared }, 0);
   for (const kind of ['storage', 'unhandled']) appErrors.inc({ kind }, 0);
   for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result, provider: authProvider }, 0);
   pubsubErrors.inc(0);
 
   return {
-    recordHttp({ method, route, status, seconds }) {
+    recordHttp({ method, route, status, seconds, saveConflict }) {
       httpRequests.inc({ method, route, status: String(status) });
       httpDuration.observe({ method, route }, seconds);
+      if (saveConflict) {
+        saveConflicts.inc({ shared: String(Boolean(saveConflict.shared)) });
+      }
     },
     recordLogin(result, seconds) {
       logins.inc({ result, provider: authProvider });

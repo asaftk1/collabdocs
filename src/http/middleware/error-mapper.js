@@ -1,17 +1,39 @@
-const { AppError, StorageUnavailableError } = require('../../errors');
+const { AppError, NotFoundError, ConflictError, StorageUnavailableError } = require('../../errors');
+const { DomainError } = require('../../domain/errors');
 
 // Unexpected errors keep the two Phase 2 paths (P3-D3, 3b-A):
 // 1. route(): an unknown rejection inside an async route handler is storage trouble -> StorageUnavailableError
 //    (503 "Storage unavailable", app_errors_total{kind="storage"}), as the Phase 2 handle() did;
 // 2. errorMapper(): anything else unknown that reaches it -> 500 "Internal error" (kind="unhandled").
 
-// Wraps an async route handler: typed errors pass through unchanged, anything else becomes storage trouble.
+// Wraps an async route handler: typed errors (and the domain's errors, Phase 4) pass through unchanged,
+// anything else becomes storage trouble.
 function route(fn) {
   return (req, res, next) => {
     Promise.resolve(fn(req, res)).catch((err) => {
-      next(err instanceof AppError ? err : new StorageUnavailableError(err));
+      next(err instanceof AppError || err instanceof DomainError ? err : new StorageUnavailableError(err));
     });
   };
+}
+
+// Phase 4 (P4-D7c 7c-3, 7c-4): the one table from domain error codes to HTTP. Existing bodies stay
+// byte-identical (404, 409, the 503 at the version limit); every other code is a domain-rule 400 with the
+// domain's message. invalid_stored_state is ours, not the client's: 500, logged with the document id and
+// counted as kind="invariant".
+const domainStatus = {
+  not_member: () => new NotFoundError(),
+  forbidden: () => new AppError(403, { error: 'Forbidden' }),
+  stale_version: (err) => new ConflictError(err.details.currentVersion),
+  limit_reached: () => new StorageUnavailableError(new Error('integer out of range'))
+};
+
+function fromDomain(err, req, reqLog) {
+  if (err.code === 'invalid_stored_state') {
+    // The mapper runs at app level (no route params): the path carries the document id.
+    reqLog.error('stored document breaks an invariant: ' + req.originalUrl.split('?')[0], err, 'invariant');
+    return new AppError(500, { error: 'Internal error' });
+  }
+  return domainStatus[err.code] ? domainStatus[err.code](err) : new AppError(400, { error: err.message });
 }
 
 // Body-parser errors: a plain JSON 400/413, never an HTML page with a stack trace.
@@ -30,6 +52,9 @@ function errorMapper({ log }) {
   // eslint-disable-next-line no-unused-vars
   return (err, req, res, next) => {
     const reqLog = res.locals.log || log;
+    if (err instanceof DomainError) {
+      err = fromDomain(err, req, reqLog);
+    }
     if (err instanceof StorageUnavailableError) {
       // Logged and counted even when the answer was already sent, as in Phase 2.
       // The cause is what the handler rejected with (as Phase 2 logged it), never our wrapper.

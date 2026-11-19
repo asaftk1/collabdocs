@@ -193,6 +193,14 @@ Method: the frozen load test (`tests/load/load.test.js`, its own stack, load gen
 - **Measurement rule (architect, 2026-11-19, after 4a):**
   - **4c:** compare against this baseline with the same method. Only if the 4c median is **1.5x the baseline or more at either rate**, do paired runs in one session (three on the 4a commit `007fa97`, three on the 4c code) and judge the "doubles" trigger on that ratio.
   - **4e:** always do the paired runs (the 4a commit against the as-built code, same session); that is the final before/after.
+- **4c result (2026-11-19, same method; handlers now read, then write, on every PUT, P4-D5 5b-1):**
+
+  | Rate | Run 1 (full run) | Run 2 | Run 3 | **Median** | vs baseline |
+  |---|---|---|---|---|---|
+  | 100 writes/s, 60 s p95 | 9.3 ms | 9.3 ms | 9.3 ms | **9.3 ms** | 0.93x (10.0 ms) |
+  | 400 writes/s, 60 s p95 | 10.6 ms | 10.4 ms | 10.4 ms | **10.4 ms** | 0.94x (11.1 ms) |
+
+  Below 1.5x at both rates, so no paired runs (rule above). The extra read per PUT is not visible at these rates on this machine; the pool went from 10 to 20 in 4b. P4-D5's "roughly doubles" trigger is not near.
 
 ## 4b. Decision 2 (FINAL 2026-11-19: recorded as P4-D2 in `architecture-decisions.md`)
 
@@ -456,6 +464,22 @@ Details inside the existing decisions (not new decisions):
 4. **Temporary behaviour between the 4b and 4c commits:** `POST /api/docs` with a title over 200 code points answers 503 (the database CHECK), until 4c answers it with the domain's 400 "Title is too long". No frozen test sends such a title.
 5. **`poolWaiting()` on the Storage port** (read-only; both implementations; the contract file), exposed as the gauge `db_pool_waiting` on `/metrics/prometheus` only.
 6. **One clock for stored times:** every stored time of a document, grant and revision (`created_at`, `updated_at`, `granted_at`, revision `created_at`, `last_revision_at`) comes from the app-supplied `now`, never the database's `now()`, so `createdAt <= updatedAt` always holds (contract case). Until 4c, the Phase 3 `create` without `now` and `updateWhere` use the app process's clock.
+
+### 8.3 Sub-phase 4c: details settled by the architect (2026-11-19)
+Details inside the existing decisions (not new decisions). 4e writes the response details into the as-built contract list.
+1. **Old port methods:** 4c removes `list(where)`, `updateWhere` and `deleteWhere` (with their contract cases and the mapping); **`findOne` stays until 4d**, because the real-time join (`src/realtime/handlers.js`) still uses it; 4d removes it with its contract cases.
+2. **`tests/unit/contracts.test.js` joins the allow-list** for one change: its fault-switch test calls `documents.list({ ownerId })`, which 4c removes; it becomes `listForUser`. The claim ("`failNext` fails only the next calls") is unchanged.
+3. **The save-conflict counter** goes through `res.locals.saveConflict = { shared }` -> the access log -> `recordHttp({ ..., saveConflict })` -> `doc_save_conflicts_total{shared}` in `prometheus.js`. No new metrics method, so the guarded `tests/fakes/test-app.js` (a fake metrics object with a fixed set of methods) does not change.
+4. **`app_errors_total{kind="invariant"}` appears on its first occurrence only** (not zero-initialised), because the guarded `tests/unit/metrics.test.js` pins the fresh output of `app_errors_total`.
+5. **Response details (contract additions):**
+   - `GET /api/docs/:id/revisions/:n` for a missing revision: 404 `{ "error": "Revision not found" }` (after 404 / 403 on the document).
+   - Input-format 400s (before 404): `{ "error": "Invalid revision number" }` (`:n` not a whole number from 1); `{ "error": "Email is required" }` (`PUT .../access` without a non-empty string `email`); `{ "error": "Invalid user id" }` (a malformed `:userId` in `DELETE .../access/:userId`; approved in the 4c review); the restore body's `version` uses the PUT texts ("Version is required", "Version must be a positive integer").
+   - `PUT /api/docs/:id/access` answers **200** with `{ userId, email, level, grantedAt }` (also for a same-level re-grant, which changes nothing).
+   - `DELETE /api/docs/:id/access/:userId` and `DELETE /api/docs/:id/access/me` answer **204**, also when there was nothing to remove.
+   - Domain-rule 400 messages (from `src/domain/`): "The owner already has full access", "A document can have at most 50 collaborators", "The owner cannot leave the document; delete it instead", "The owner cannot be removed", "Level must be editor or viewer", "No account with that email", "Title is too long".
+   - **`saved` with `restored: true` is sent by the 4c restore route** (the AC5 test needs it); only the client's R6b reaction stays in 4d.
+6. **p95 in 4c:** the load group of the 4c full run is run 1; the load group runs twice more (three values), method of section 5.1.
+7. **Approved in the 4c review:** (A) the domain API `Document.create({ id, title, creatorId, now })` and the read-only `Document#toRecord()`, so `src/http/` never names the owner field (check (4)); (B) the Phase 3 storage claim "a version past the integer limit is a storage error, and nothing changes" is **retired**: no port method can raise the stored version past the limit; its meaning is proven by the domain's `limit_reached` test and the PUT-at-2147483647 handler test; (C) the 400 "Invalid user id". The AC5 api test's 61 s wait is accepted (the 1-minute floor is a fixed constant, P4-D4).
 
 Orchestration (AI Agentic Coding patterns): each sub-phase is a Plan-then-Execute loop; after implementation, an independent reviewer (a fresh agent given only the code and the decision records, not my conclusions) checks the diff against the records before the diff goes to the architect; 4e uses a Sequential Pipeline (as-built diagram approved first, then the summary). Not parallelised: 4b-4d touch overlapping handler and test files, and each needs the architect's approval in turn.
 

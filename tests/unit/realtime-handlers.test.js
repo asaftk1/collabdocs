@@ -16,7 +16,7 @@ async function setup() {
   const alice = await app.login();
   const bob = await app.login();
   const newDoc = async (user) => {
-    const doc = { id: crypto.randomUUID(), title: 't', ownerId: user.userId };
+    const doc = { id: crypto.randomUUID(), title: 't', ownerId: user.userId, now: new Date() }; // now: required since 4c
     await app.storage.documents.create(doc);
     return doc.id;
   };

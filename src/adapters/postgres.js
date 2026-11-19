@@ -5,9 +5,9 @@
 const { Pool } = require('pg');
 const { StorageUnavailableError } = require('../errors');
 
-// Allowed condition fields (equality only, P3-B) and the values updateWhere may set, as column names.
+// Allowed condition fields of findOne (equality only, P3-B), as column names. findOne is the last
+// owner-conditioned method; 4d removes it with the real-time join's last use (4c point 1).
 const documentWhere = { id: 'id', ownerId: 'owner_id', version: 'version' };
-const documentValues = { content: 'content', version: 'version' };
 
 // Builds "col1 = $n AND col2 = $n+1" from a condition. An empty condition, an unknown field or an
 // undefined value is a programming error (P3-B): it throws a plain Error, never a 400.
@@ -111,19 +111,8 @@ function createPostgresStorage({ connectionString, onIdleError }) {
   }
 
   const documents = {
-    async list(where) {
-      const params = [];
-      const clauses = compile(where, documentWhere, params, 'condition');
-      const { rows } = await query(
-        'SELECT id, title, updated_at FROM documents WHERE ' + clauses.join(' AND ') + ' ORDER BY updated_at DESC',
-        params
-      );
-      return rows.map((r) => ({ id: r.id, title: r.title, updatedAt: r.updated_at }));
-    },
-
-    // Every stored time is the app's (point 6, 2026-11-19); without `now` (the Phase 3 handler until 4c)
-    // this process's clock is used, never the database's now().
-    async create({ id, title, ownerId, now = new Date() }) {
+    // Every stored time is the app's `now` (4b point 6), never the database's now().
+    async create({ id, title, ownerId, now }) {
       const { rows } = await query(
         'INSERT INTO documents (id, title, owner_id, created_at, updated_at, last_saved_by) VALUES ($1, $2, $3, $4, $4, $3) RETURNING *',
         [id, title, ownerId, now]
@@ -136,25 +125,6 @@ function createPostgresStorage({ connectionString, onIdleError }) {
       const clauses = compile(where, documentWhere, params, 'condition');
       const { rows } = await query('SELECT * FROM documents WHERE ' + clauses.join(' AND '), params);
       return rows.length ? toDocument(rows[0]) : null;
-    },
-
-    // One atomic conditional write (UPDATE ... WHERE <condition>): the PUT's version/409 mechanism.
-    async updateWhere(where, values) {
-      const params = [];
-      const sets = compile(values, documentValues, params, 'update');
-      const clauses = compile(where, documentWhere, params, 'condition');
-      const { rows } = await query(
-        'UPDATE documents SET ' + sets.join(', ') + ', updated_at = $' + (params.length + 1) + ' WHERE ' + clauses.join(' AND ') + ' RETURNING *',
-        [...params, new Date()]
-      );
-      return rows.length ? toDocument(rows[0]) : null;
-    },
-
-    async deleteWhere(where) {
-      const params = [];
-      const clauses = compile(where, documentWhere, params, 'condition');
-      const result = await query('DELETE FROM documents WHERE ' + clauses.join(' AND '), params);
-      return result.rowCount;
     },
 
     // ----- Phase 4 (P4-D7b 7b-1): plain-data methods -----

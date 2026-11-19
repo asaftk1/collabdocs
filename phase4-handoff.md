@@ -1,8 +1,8 @@
 # Phase 4 handoff (input for the implementation session)
 
-Updated 2026-11-19, at the end of sub-phase **4b** (first written at the end of the Phase 4 PLAN session; updated after 4a). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **The plan is approved; 4a is committed (`007fa97`); 4b is done and staged (committed once the architect authorizes it). The next step is sub-phase 4c (its short plan was brought with the 4b report).**
+Updated 2026-11-19, at the end of sub-phase **4c** (first written at the end of the Phase 4 PLAN session; updated after 4a and 4b). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **The plan is approved; 4a (`007fa97`) and 4b (`eb7c3fc`) are committed; 4c is done and staged (committed once the architect authorizes it). The next step is sub-phase 4d (its short plan was brought with the 4c report).**
 
-Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, and 4b is the next commit.
+Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, 4b is `eb7c3fc`, and 4c is the next commit.
 
 ## 1. Where everything is (read in this order)
 1. **`architecture-decisions.md`, Phase 4 section** (`# Phase 4: Domain layer ...`): the ten final decisions P4-D1 to P4-D7d in the 5-field format. Dated amendment notes: P4-D4 4c and P4-D7c (from P4-D7d 7d-6, 7d-7), and **P4-D7a 7a-3** (four more banned globals, from the 4a review). These records are the source of truth; where this file and a record differ, the record wins.
@@ -14,8 +14,8 @@ Working rules: `HowToWork.md` (read in full first; it is not committed). Git bas
 |---|---|---|
 | **4a** | `src/domain/` (6 files); domain unit tests; `domain-boundary.test.js` checks (1)-(3); `phase3-tests-unchanged.test.js`; count floors in `tests/run.js` + `tests/test-counts.json` | **done** (section 3) |
 | **4b** | migration 005; `src/ports/storage.js`; `postgres.js` (load, one-statement CTE save, `changeAccess` with `FOR UPDATE`, `listForUser`, revisions, `findByEmail`, `create`, `delete`, `listAccess`, pool 20, `db_pool_waiting`); in-memory fake; contract tests (including the shared title case table `tests/contract/title-cases.js` against Postgres); `scripts/wipe-data.sh`; README runbook and pool formula | **done** (details settled: `phase4-plan.md` 8.2) |
-| **4c** | handlers call the domain; `route()` and the error mapper for `DomainError`; new routes; 403 / domain-rule 400 / invariant 500; `doc_save_conflicts_total`; nginx share rate limit; check (4) of `domain-boundary.test.js` for `src/http/`; **restore order (section 4)** | **next** |
-| **4d** | join and edit via the domain; `disconnectFromDoc`; sweep access re-check; restore `saved` with `restored: true`; `doc.html` R6b, R7-R9; `share.html`, `history.html`; check (4) for `src/realtime/` | |
+| **4c** | handlers call the domain; `route()` and the error mapper for `DomainError`; new routes; 403 / domain-rule 400 / invariant 500; `doc_save_conflicts_total`; nginx share rate limit; check (4) of `domain-boundary.test.js` for `src/http/`; **restore order (section 4)** | **done** (details: `phase4-plan.md` 8.3) |
+| **4d** | join and edit via the domain; `disconnectFromDoc`; sweep access re-check; restore `saved` with `restored: true`; `doc.html` R6b, R7-R9; `share.html`, `history.html`; check (4) for `src/realtime/` | **next** |
 | **4e** | full run and per-group timing; write p95 before/after (same method as section 5); mutation-check list; raise the floors; as-built diagram for approval; then `phase4-summary.md` | |
 
 ## 3. What 4a built
@@ -45,6 +45,8 @@ Contract or interface changes beyond what the records say, and any change to a f
 - **"No frozen test file must change" is a prediction**; it held at the end of 4a (no wiring yet). Known pins: `crud.test.js` exact document and list keys; `observability.test.js:87-89` exact `/metrics` JSON keys; `ui-realtime.test.js` (d) and (e); `realtime.test.js:72` exact PUT `saved` payload; join ack exactly `{ ok: true }`. The 4b, 4c and 4d full runs check it.
 - **10x cannot be measured on this machine** (pool sizing, extra reads per PUT, sweep lookup size).
 - **Full-run time:** about 1180 s at the end of 4a; **about 1207 s at the end of 4b, past 20 minutes**, so **P3-A was brought back to the architect** with the per-group table in the 4b report (stack 825.6 s, load 349.0 s; the three new 4b stack tests add about 36 s).
+- **End of 4c:** full run about 1288 s (21.5 min, under the new 25-minute P3-A trigger): api 61.7 s (the AC5 test waits 61 s for the 1-minute change-of-saver floor), load 348.4 s, stack 856.8 s. Write p95 medians 9.3 ms (100/s) and 10.4 ms (400/s), 0.93x the 5.1 baseline.
+- **4c facts for 4d:** `findOne` is the last old port method; only the real-time join uses it (4d removes it with its contract cases). The real-time join is still owner-only, so the 4c AC5 test uses the owner's second tab.
 - **4b facts for 4c:** the old port methods `list(where)`, `findOne`, `updateWhere`, `deleteWhere` still exist; the real-time join still calls `findOne` (`src/realtime/handlers.js:56`), and the guarded `tests/unit/contracts.test.js:47-48` calls `documents.list(where)`; both constrain what 4c can remove (raised in the 4c plan).
 - **Write p95 noise:** see section 7; P4-D5's "roughly doubles" trigger is judged with the method there.
 

@@ -5,8 +5,9 @@
 //   (2) the banned globals (7a-3, plus crypto, performance, setImmediate, queueMicrotask by the 2026-11-19 amendment);
 //   (3) a self-check that the scan really reads the six domain files and that its patterns catch a planted
 //       violation (it is not passing because it reads nothing);
-//   (4) AC3 text check on src/http/ and src/realtime/: added in 4c (src/http/) and 4d (src/realtime/),
-//       once the handlers no longer hold the owner rule (phase4-plan.md section 8.1, point B).
+//   (4) AC3 text check: the code in src/http/ (4c) and src/realtime/ (4d, not yet) contains no ownerId /
+//       owner_id and no access level name (phase4-plan.md section 8.1, point B). A heuristic: the real
+//       proof of AC3 is the API test of the P4-D3 rights table (tests/api/sharing-rights.test.js).
 // Limit (as in Phase 3): the scan reads code text with comments removed. A require with a computed name,
 // or a global reached through an alias, is not seen; code review covers those cases. The comment remover
 // also treats `//` inside a string literal as a comment, so the rest of that line is not scanned (no domain
@@ -68,6 +69,24 @@ test('(3) the scan reads the six domain files, and its patterns catch planted vi
   assert.deepEqual(bannedIn(stripComments('// Date.now() in a comment\nnew Date(t.getTime());')), [], 'comments and Date with an argument are allowed');
   assert.deepEqual(bannedIn('x = (new Date).getTime();'), ['new Date()']);
   assert.deepEqual(bannedIn('x = new Date;'), ['new Date()']);
+});
+
+const root = path.join(__dirname, '..', '..');
+function listJs(dir) {
+  return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+    const rel = path.posix.join(dir, entry.name);
+    if (entry.isDirectory()) return listJs(rel);
+    return entry.name.endsWith('.js') ? [rel] : [];
+  });
+}
+const permissionWords = /\bowner_?id\b|\bowner_id\b|\b(owner|editor|viewer)\b/i;
+
+test('(4) AC3: src/http/ holds no permission rule (no owner field, no level name)', () => {
+  const httpFiles = listJs('src/http');
+  assert.ok(httpFiles.length >= 8, 'files scanned: ' + httpFiles.length);
+  assert.ok(permissionWords.test('x.ownerId') && permissionWords.test("'viewer'") && !permissionWords.test('owners'), 'the pattern works');
+  const found = httpFiles.filter((rel) => permissionWords.test(stripComments(fs.readFileSync(path.join(root, rel), 'utf8'))));
+  assert.deepEqual(found, []);
 });
 
 test('(1) AC1: a domain file requires only relative paths inside src/domain/', () => {

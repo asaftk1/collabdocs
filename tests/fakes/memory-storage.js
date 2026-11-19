@@ -18,7 +18,6 @@ const { StorageUnavailableError } = require('../../src/errors');
 
 const maxInteger = 2147483647;
 const documentWhere = new Set(['id', 'ownerId', 'version']);
-const documentValues = new Set(['content', 'version']);
 
 function createFakeClock(start = Date.parse('2026-01-01T00:00:00.000Z')) {
   let now = start;
@@ -93,16 +92,6 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
   const now = () => clock.now();
 
   storage.documents = {
-    async list(where) {
-      checkCondition(where, documentWhere, 'condition');
-      gate();
-      return docs
-        .filter((d) => matches(d, where))
-        .map((d, i) => ({ d, i }))
-        .sort((a, b) => b.d.updatedAt - a.d.updatedAt || a.i - b.i)
-        .map(({ d }) => ({ id: d.id, title: d.title, updatedAt: new Date(d.updatedAt) }));
-    },
-
     async create({ id, title, ownerId, now: at }) {
       gate();
       id = norm('id', id);
@@ -116,7 +105,7 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       if (!titleIsValid(title)) {
         throw constraint('new row violates check constraint "documents_title_rule"');
       }
-      const t = at ? at.getTime() : now();
+      const t = at.getTime();
       const doc = {
         id, title, content: '', version: 1, ownerId, createdAt: t, updatedAt: t,
         lastSavedBy: ownerId, lastRevisionNumber: null, lastRevisionAt: null, lastRevisionVersion: null
@@ -130,34 +119,6 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       gate();
       const doc = docs.find((d) => matches(d, where));
       return doc ? copyDoc(doc) : null;
-    },
-
-    async updateWhere(where, values) {
-      checkCondition(values, documentValues, 'update');
-      checkCondition(where, documentWhere, 'condition');
-      gate();
-      if (values.version !== undefined && (!Number.isInteger(values.version) || values.version > maxInteger)) {
-        throw constraint('integer out of range');
-      }
-      const doc = docs.find((d) => matches(d, where));
-      if (!doc) {
-        return null;
-      }
-      Object.assign(doc, values, { updatedAt: now() });
-      return copyDoc(doc);
-    },
-
-    async deleteWhere(where) {
-      checkCondition(where, documentWhere, 'condition');
-      gate();
-      let count = 0;
-      for (let i = docs.length - 1; i >= 0; i--) {
-        if (matches(docs[i], where)) {
-          removeDoc(i);
-          count++;
-        }
-      }
-      return count;
     },
 
     // ----- Phase 4 (P4-D7b 7b-1) -----

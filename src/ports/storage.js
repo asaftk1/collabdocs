@@ -3,11 +3,11 @@
 // implementations: src/adapters/postgres.js (production) and tests/fakes/memory-storage.js (unit tests).
 //
 // Rules for every implementation:
-// - Conditions (`where`) are built by the handler (P3-B). They are equality only, on a fixed set of
-//   fields per repository. An unknown field or an empty condition is a programming error: the call throws
-//   a plain Error (it ends as a 503 through the route wrapper, never a 400).
-// - The repository knows nothing about ownership or version conflicts: the handler puts `ownerId` and
-//   `version` in the condition and the new version in the values.
+// - Conditions (`where`, only findOne since 4c) are equality only, on a fixed set of fields. An unknown field
+//   or an empty condition is a programming error: the call throws a plain Error (it ends as a 503 through
+//   the route wrapper, never a 400).
+// - The repository knows no business rule (who may do what, versions, revisions): the domain decides
+//   (src/domain/), the handler passes plain values in and out (Phase 4, P4-D7b).
 // - Every failure of the storage itself rejects with StorageUnavailableError (src/errors.js), keeping the
 //   original error as its cause. Expected outcomes (no row, an email conflict) are null, never an error.
 
@@ -35,22 +35,16 @@
  */
 
 /**
+ * Phase 3 method kept until 4d (the real-time join's last use; 4c removed list(where), updateWhere and
+ * deleteWhere, 4c point 1).
  * @typedef {Object} DocumentRepository
- * @property {(where: DocumentWhere) => Promise<DocumentSummary[]>} list
- *   Newest `updatedAt` first.
- * @property {(doc: { id: string, title: string, ownerId: string }) => Promise<Document>} create
- *   content '', version 1, createdAt = updatedAt = now.
  * @property {(where: DocumentWhere) => Promise<Document|null>} findOne
- * @property {(where: DocumentWhere, values: { content?: string, version?: number }) => Promise<Document|null>} updateWhere
- *   One atomic conditional write; sets updatedAt itself; null when no row matched.
- * @property {(where: DocumentWhere) => Promise<number>} deleteWhere
- *   The number of deleted rows.
  */
 
 /**
  * Phase 4 (P4-D7b 7b-1): plain-data methods for the domain layer. Repositories never import the domain; the
- * handler builds the Document with Document.load(state) and passes plain values back. In 4b these sit next to
- * the owner-conditioned methods above, which 4c removes when the handlers switch (approved 2026-11-19).
+ * handler builds the Document with Document.load(state) and passes plain values back. They replaced the
+ * owner-conditioned methods (4c; findOne goes in 4d).
  * Every stored time of a document, grant or revision is the app-supplied `now` (a Date), never the
  * database's clock, so createdAt <= updatedAt always holds (approved 2026-11-19, point 6).
  *
@@ -88,9 +82,8 @@
  * @typedef {{ grant: Grant } | { revoke: string } | null} AccessChange
  *
  * @typedef {Object} DocumentRepositoryPhase4
- * @property {(doc: { id: string, title: string, ownerId: string, now?: Date }) => Promise<Document>} create
- *   (shared with Phase 3) createdAt = updatedAt = now; lastSavedBy = the owner. Without `now` (the Phase 3
- *   handler, until 4c) the adapter's own clock is used. A title that breaks the title rule is a storage error.
+ * @property {(doc: { id: string, title: string, ownerId: string, now: Date }) => Promise<Document>} create
+ *   createdAt = updatedAt = now; lastSavedBy = the owner. A title that breaks the title rule is a storage error.
  * @property {(id: string) => Promise<DocumentState|null>} load
  *   The row, its grants and the revision summary in one query.
  * @property {(s: { id: string, expectedVersion: number, content: string, savedBy: string, now: Date,

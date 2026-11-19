@@ -1,6 +1,9 @@
 // AC3 (P3-D4): the document handlers on the in-memory storage, through the real pipeline (createApp on
-// 127.0.0.1, no infrastructure). Focus: the ownership conditions of P3-B (another user's document is 404,
-// never 409, C3), the second read of a failed PUT, the status order with the fault switch, and "saved".
+// 127.0.0.1, no infrastructure). Focus: another user's document is 404, never 409 (C3), the read after a
+// lost write, the version limit, the status order with the fault switch, and "saved".
+// Phase 4c: the handlers call the domain and the plain-data port (P4-D7b, P4-D7c); the tests that injected
+// failures into the removed findOne/updateWhere/list now inject them into load/saveContent/listForUser, with
+// the same claims (old-claim -> new-test mapping in the 4c report).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { startApp, sha256 } = require('../fakes/test-app');
@@ -90,23 +93,35 @@ test('PUT: a write bumps the version and emits "saved"; a stale version answers 
   }
 });
 
-test('PUT: the second read runs only after a failed write; if it fails, the answer is 503', async () => {
+test('PUT: one read, then the write; a second read runs only after a lost write; if it fails, the answer is 503', async () => {
   const { app, alice, create } = await setup();
   try {
     const doc = await create(alice, 'doc');
-    await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'v2', version: 1 }) });
-    // The session check is call 1, the conditional write call 2 (not updated), the second read call 3.
-    const realFindOne = app.storage.documents.findOne;
-    let secondReads = 0;
-    app.storage.documents.findOne = async (where) => {
-      secondReads++;
-      assert.deepEqual(where, { id: doc.id, ownerId: alice.userId }, 'the second read carries the owner condition');
-      throw new Error('lost the connection');
+    const realLoad = app.storage.documents.load;
+    const realSave = app.storage.documents.saveContent;
+    let loads = 0;
+    app.storage.documents.load = async (id) => {
+      loads++;
+      return realLoad(id);
     };
-    const res = await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'x', version: 1 }) });
-    assert.deepEqual([res.status, res.json], [503, { error: 'Storage unavailable' }]);
-    assert.equal(secondReads, 1);
-    app.storage.documents.findOne = realFindOne;
+    let res = await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'v2', version: 1 }) });
+    assert.deepEqual([res.status, loads], [200, 1], 'a successful PUT reads once (P4-D5 5b-1) and writes once');
+    // A concurrent save wins between our read and our write: the write finds another version (null).
+    app.storage.documents.saveContent = async () => null;
+    loads = 0;
+    res = await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'x', version: 2 }) });
+    assert.deepEqual([res.status, res.json, loads], [409, { error: 'Version conflict', currentVersion: 2 }, 2], 'the lost write is followed by one more read');
+    // If that second read fails, the answer is 503.
+    let calls = 0;
+    app.storage.documents.load = async (id) => {
+      calls++;
+      if (calls === 2) throw new Error('lost the connection');
+      return realLoad(id);
+    };
+    res = await app.call('PUT', '/api/docs/' + doc.id, { headers: json(alice.cookie), body: JSON.stringify({ content: 'x', version: 2 }) });
+    assert.deepEqual([res.status, res.json, calls], [503, { error: 'Storage unavailable' }, 2]);
+    app.storage.documents.load = realLoad;
+    app.storage.documents.saveContent = realSave;
   } finally {
     await app.close();
   }
@@ -120,10 +135,10 @@ test('PUT at version 2147483647 answers as in Phase 2 without trying the write: 
       app.call('PUT', '/api/docs/' + id, { headers: json(user.cookie), body: JSON.stringify({ content: 'x', version: max }) });
     const doc = await create(alice, 'doc');
     let writes = 0;
-    const realUpdate = app.storage.documents.updateWhere;
-    app.storage.documents.updateWhere = async (...args) => {
+    const realSave = app.storage.documents.saveContent;
+    app.storage.documents.saveContent = async (...args) => {
       writes++;
-      return realUpdate(...args);
+      return realSave(...args);
     };
     let res = await put(alice, '11111111-2222-4333-8444-555555555555');
     assert.deepEqual([res.status, res.json], [404, { error: 'Document not found' }], 'missing');
@@ -132,7 +147,9 @@ test('PUT at version 2147483647 answers as in Phase 2 without trying the write: 
     res = await put(alice, doc.id);
     assert.deepEqual([res.status, res.json], [409, { error: 'Version conflict', currentVersion: 1 }], 'stored version differs');
     assert.equal(writes, 0, 'no write is tried at the limit');
-    await realUpdate({ id: doc.id, ownerId: alice.userId, version: 1 }, { version: max });
+    // The stored version at the limit: no port method can raise it that far, so the load is stubbed.
+    const realLoad = app.storage.documents.load;
+    app.storage.documents.load = async (id) => ({ ...(await realLoad(id)), version: max });
     res = await put(alice, doc.id);
     assert.deepEqual([res.status, res.json], [503, { error: 'Storage unavailable' }], 'equal version: the overflow, as in Phase 2');
     assert.equal(writes, 0);
@@ -140,7 +157,8 @@ test('PUT at version 2147483647 answers as in Phase 2 without trying the write: 
     const line = app.lines.find((l) => l.msg === 'storage error');
     assert.equal(line.error, 'integer out of range');
     assert.deepEqual(app.emitted, []);
-    app.storage.documents.updateWhere = realUpdate;
+    app.storage.documents.load = realLoad;
+    app.storage.documents.saveContent = realSave;
   } finally {
     await app.close();
   }
@@ -169,13 +187,13 @@ test('status order with the fault switch: 401 without a cookie, 503 when the loo
     assert.deepEqual([res.status, res.json], [503, { error: 'Storage unavailable' }]);
     app.storage.down = false;
     // A storage failure inside the route (after a good session check) is also 503.
-    const realList = app.storage.documents.list;
-    app.storage.documents.list = async () => {
+    const realList = app.storage.documents.listForUser;
+    app.storage.documents.listForUser = async () => {
       throw new Error('lost the connection');
     };
     res = await app.call('GET', '/api/docs', { headers: { cookie: alice.cookie } });
     assert.deepEqual([res.status, res.json], [503, { error: 'Storage unavailable' }]);
-    app.storage.documents.list = realList;
+    app.storage.documents.listForUser = realList;
     assert.equal((await app.call('GET', '/api/docs', { headers: { cookie: alice.cookie } })).status, 200);
     app.clock.advance(3600 * 1000);
     res = await app.call('GET', '/api/docs', { headers: { cookie: alice.cookie } });

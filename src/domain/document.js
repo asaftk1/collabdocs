@@ -83,8 +83,11 @@ class Document {
     };
   }
 
-  static create({ id, title, ownerId, now }) {
+  // Whoever creates a document becomes its owner (P4-D1). The parameter is named for the creator, so the web
+  // layer never names the owner field (check (4) of domain-boundary; approved in the 4c review).
+  static create({ id, title, creatorId, now }) {
     arg(isTime(now), 'now');
+    const ownerId = creatorId;
     const doc = new Document({
       id,
       title: Title.of(title).value,
@@ -119,6 +122,13 @@ class Document {
   get lastRevisionAt() { return this.#s.lastRevisionAt === null ? null : copyTime(this.#s.lastRevisionAt); }
   get lastRevisionVersion() { return this.#s.lastRevisionVersion; }
   get lastSavedBy() { return this.#s.lastSavedBy; }
+
+  // The aggregate's own fields as plain data, for the storage port (approved in the 4c review): the handler
+  // passes it on, so src/http/ never names the owner field (check (4) of domain-boundary).
+  toRecord() {
+    const s = this.#s;
+    return { id: s.id, title: s.title, ownerId: s.ownerId, content: s.content, version: s.version, createdAt: copyTime(s.createdAt), updatedAt: copyTime(s.updatedAt) };
+  }
 
   // 'owner' | 'editor' | 'viewer', or null for a non-member.
   levelOf(userId) {

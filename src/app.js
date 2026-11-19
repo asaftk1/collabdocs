@@ -61,7 +61,7 @@ function createApp(deps) {
   // Every document route needs a session, checked before any validation (C1). JSON bodies are parsed
   // after the session check, so a bad body never answers before the 401 of the status order.
   app.use('/api/docs', sessions.requireUser, requireJson, express.json());
-  registerDocRoutes(app, { documents, realtime });
+  registerDocRoutes(app, { documents, revisions: storage.revisions, users, realtime, now: () => new Date(now()) });
 
   app.use(errorMapper({ log }));
   return app;
