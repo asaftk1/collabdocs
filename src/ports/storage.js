@@ -3,9 +3,6 @@
 // implementations: src/adapters/postgres.js (production) and tests/fakes/memory-storage.js (unit tests).
 //
 // Rules for every implementation:
-// - Conditions (`where`, only findOne since 4c) are equality only, on a fixed set of fields. An unknown field
-//   or an empty condition is a programming error: the call throws a plain Error (it ends as a 503 through
-//   the route wrapper, never a 400).
 // - The repository knows no business rule (who may do what, versions, revisions): the domain decides
 //   (src/domain/), the handler passes plain values in and out (Phase 4, P4-D7b).
 // - Every failure of the storage itself rejects with StorageUnavailableError (src/errors.js), keeping the
@@ -30,21 +27,9 @@
  */
 
 /**
- * Allowed condition fields: id, ownerId, version.
- * @typedef {{ id?: string, ownerId?: string, version?: number }} DocumentWhere
- */
-
-/**
- * Phase 3 method kept until 4d (the real-time join's last use; 4c removed list(where), updateWhere and
- * deleteWhere, 4c point 1).
- * @typedef {Object} DocumentRepository
- * @property {(where: DocumentWhere) => Promise<Document|null>} findOne
- */
-
-/**
  * Phase 4 (P4-D7b 7b-1): plain-data methods for the domain layer. Repositories never import the domain; the
  * handler builds the Document with Document.load(state) and passes plain values back. They replaced the
- * owner-conditioned methods (4c; findOne goes in 4d).
+ * owner-conditioned Phase 3 methods (list, findOne, updateWhere, deleteWhere; removed in 4c and 4d).
  * Every stored time of a document, grant or revision is the app-supplied `now` (a Date), never the
  * database's clock, so createdAt <= updatedAt always holds (approved 2026-11-19, point 6).
  *
@@ -81,7 +66,7 @@
  * A grant change returned by changeAccess's decide(): grant (insert or replace) or revoke; null writes nothing.
  * @typedef {{ grant: Grant } | { revoke: string } | null} AccessChange
  *
- * @typedef {Object} DocumentRepositoryPhase4
+ * @typedef {Object} DocumentRepository
  * @property {(doc: { id: string, title: string, ownerId: string, now: Date }) => Promise<Document>} create
  *   createdAt = updatedAt = now; lastSavedBy = the owner. A title that breaks the title rule is a storage error.
  * @property {(id: string) => Promise<DocumentState|null>} load
@@ -101,6 +86,10 @@
  * @property {(userId: string) => Promise<DocumentSummary[]>} listForUser
  *   Documents the user owns or holds a grant on, newest updatedAt first (P4-D7b 7b-2, L1).
  * @property {(id: string) => Promise<Array<Grant & { email: string }>>} listAccess
+ * @property {(pairs: Array<{ docId: string, userId: string }>) => Promise<Array<{ docId: string, userId: string,
+ *   level: 'owner'|'editor'|'viewer'|null }>>} levelsFor
+ *   The current level of each pair in ONE query (the sweep's access re-check, P4-D7c 7c-6 (b)); null when the
+ *   user has no access or the document is gone.
  *
  * @typedef {Object} RevisionRepository
  * @property {(docId: string) => Promise<RevisionRow[]>} list   Newest first, without content.

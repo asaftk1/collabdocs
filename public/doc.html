@@ -14,7 +14,7 @@
   </style>
 </head>
 <body>
-  <p><a href="/">&larr; All documents</a></p>
+  <p><a href="/">&larr; All documents</a> <span id="links"></span> <span id="mode"></span></p>
   <h1 id="title">Loading...</h1>
   <div id="banners"></div>
   <textarea id="content" disabled></textarea>
@@ -26,6 +26,9 @@
     const titleEl = document.getElementById('title');
     const contentEl = document.getElementById('content');
     const bannersEl = document.getElementById('banners');
+    // Phase 4 (P4-D7c 7c-7, 7c-8): optional elements; the page must work without them (the test harness).
+    const linksEl = document.getElementById('links');
+    const modeEl = document.getElementById('mode');
     // Each tab has its own id and its own draft entry, so a tab only ever writes, overwrites or clears a draft
     // that it wrote itself (a second tab can never erase this tab's unsent text).
     const tabId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now();
@@ -40,6 +43,7 @@
     let conflict = false;        // a 409 was received: autosave is stopped
     let leaving = false;         // the page is being left on purpose (reload, login)
     let retryCount = 0;          // P2-S3: consecutive failed saves (503 or network error)
+    let readOnly = false;        // Phase 4: a Viewer (R9), or editing ended by a 403 / 404 on save (R7, R8)
     const banners = {};
 
     // ----- Phase 2b real-time state (P2-D3b, rules R1-R6) -----
@@ -252,7 +256,7 @@
     async function save(keepalive) {
       clearTimeout(saveTimer);
       saveTimer = null;
-      if (conflict || version === null) {
+      if (conflict || version === null || readOnly) {
         return;
       }
       if (inFlight && !keepalive) {
@@ -306,6 +310,10 @@
           showConflict();
         } else if (res.status === 401) {
           goToLogin();
+        } else if (res.status === 403) {
+          stopEditing('forbidden', 'You can no longer edit this document. Your text is still shown, so you can copy it.'); // R7
+        } else if (res.status === 404) {
+          stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.'); // R8
         } else if (res.status === 503) {
           if (!keepalive) scheduleRetry();
         } else {
@@ -316,6 +324,55 @@
         inFlight = false;
         console.error(err);
         if (!keepalive) scheduleRetry();
+      }
+    }
+
+    // ----- Phase 4: access level (R7, R8, R9) -----
+    // R7 / R8: saving is refused for good; autosave stops, the text stays on screen (and in the draft).
+    function stopEditing(kind, message) {
+      setReadOnly(true);
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      removeBanner('retrying');
+      showBanner(kind, message, [['Copy my text', copyText]]);
+    }
+
+    function setReadOnly(on) {
+      readOnly = on;
+      contentEl.readOnly = on;
+      if (modeEl) modeEl.textContent = on ? 'View only' : '';
+    }
+
+    // R9: the caller's level, asked on load (before joining) and after a server-initiated disconnect only
+    // (P4-D7d 7d-7). A Viewer's page is read-only with no autosave; remote edits still apply (R1). If the
+    // question fails (503, network), the page keeps its current mode (P2-D3c); a 401 goes to login.
+    async function refreshMode() {
+      let res;
+      try {
+        res = await fetch('/api/docs/' + id + '/access/me');
+      } catch (err) {
+        return;
+      }
+      if (res.status === 401) {
+        goToLogin();
+        return;
+      }
+      if (!res.ok) {
+        return;
+      }
+      const body = await res.json();
+      setReadOnly(body.level === 'viewer');
+      if (linksEl) {
+        linksEl.textContent = '';
+        const add = (href, text) => {
+          const a = document.createElement('a');
+          a.href = href;
+          a.textContent = text;
+          linksEl.appendChild(a);
+          linksEl.appendChild(document.createTextNode(' '));
+        };
+        if (body.level === 'owner') add('/share.html?id=' + encodeURIComponent(id), 'Share');
+        if (body.level !== 'viewer') add('/history.html?id=' + encodeURIComponent(id), 'History');
       }
     }
 
@@ -426,7 +483,13 @@
 
     // R6: adopt a stored version only if this tab is clean, not diverged, and its text is exactly the
     // stored text at that version plus remote deltas applied on matching bases.
+    // R6b (P4-D4 4c, amended by P4-D7d 7d-6): a restore sends no deltas, so a clean tab re-reads the document
+    // when "saved" says restored: true. A PUT's "saved" (no flag) keeps R6 exactly as in Phase 2.
     function onSaved(msg) {
+      if (msg && msg.docId === id && msg.restored === true) {
+        requestResync(); // R2 decides: only a clean tab is re-read
+        return;
+      }
       if (!msg || msg.docId !== id || conflict || localDirty || diverged || !lineage.has(msg.hash)) {
         return;
       }
@@ -505,8 +568,10 @@
       socket.on('disconnect', (reason) => {
         joined = false; // the client reconnects by itself (with jittered backoff), then joins again
         if (reason === 'io server disconnect' && !leaving) {
-          // Closed by the server (logout of this session): not retried by the client itself. One
-          // reconnect tells the page whether the session is gone ("unauthorized" -> login page).
+          // Closed by the server (logout of this session, or an access change, P4-D7c 7c-6): not retried by
+          // the client itself. One reconnect tells the page whether the session is gone ("unauthorized" ->
+          // login page); join decides access again. R9: the level may have changed, so ask it again.
+          refreshMode();
           setTimeout(() => socket.connect(), backoff(reconnects++));
         }
       });
@@ -565,6 +630,9 @@
 
     // Every local change of the text (typing, or restoring a draft).
     function localInput() {
+      if (readOnly) {
+        return; // R7-R9: a read-only page never saves (the textarea is read-only too)
+      }
       inputSeq++;
       localDirty = true;
       lineage = new Set();
@@ -630,6 +698,7 @@
       contentEl.disabled = false;
       offerDraft(doc);
       keepDraftAlive();
+      await refreshMode(); // R9: on load, before joining (after the Phase 2 load steps, which keep their order)
       connectRealtime();
     })();
   </script>

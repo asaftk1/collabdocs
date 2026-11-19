@@ -5,29 +5,6 @@
 const { Pool } = require('pg');
 const { StorageUnavailableError } = require('../errors');
 
-// Allowed condition fields of findOne (equality only, P3-B), as column names. findOne is the last
-// owner-conditioned method; 4d removes it with the real-time join's last use (4c point 1).
-const documentWhere = { id: 'id', ownerId: 'owner_id', version: 'version' };
-
-// Builds "col1 = $n AND col2 = $n+1" from a condition. An empty condition, an unknown field or an
-// undefined value is a programming error (P3-B): it throws a plain Error, never a 400.
-function compile(where, allowed, params, what) {
-  const keys = Object.keys(where || {});
-  if (keys.length === 0) {
-    throw new Error('empty ' + what);
-  }
-  return keys.map((key) => {
-    if (!Object.prototype.hasOwnProperty.call(allowed, key)) {
-      throw new Error('unknown ' + what + ' field: ' + key);
-    }
-    if (where[key] === undefined) {
-      throw new Error('undefined value in ' + what + ': ' + key);
-    }
-    params.push(where[key]);
-    return allowed[key] + ' = $' + params.length;
-  });
-}
-
 function toDocument(row) {
   return {
     id: row.id,
@@ -118,13 +95,6 @@ function createPostgresStorage({ connectionString, onIdleError }) {
         [id, title, ownerId, now]
       );
       return toDocument(rows[0]);
-    },
-
-    async findOne(where) {
-      const params = [];
-      const clauses = compile(where, documentWhere, params, 'condition');
-      const { rows } = await query('SELECT * FROM documents WHERE ' + clauses.join(' AND '), params);
-      return rows.length ? toDocument(rows[0]) : null;
     },
 
     // ----- Phase 4 (P4-D7b 7b-1): plain-data methods -----
@@ -222,6 +192,21 @@ function createPostgresStorage({ connectionString, onIdleError }) {
         [userId]
       );
       return rows.map((r) => ({ id: r.id, title: r.title, updatedAt: r.updated_at }));
+    },
+
+    // P4-D7c 7c-6 (b): the sweep's ONE lookup of the current level of many (document, user) pairs; null when
+    // the user has no access or the document is gone (4d point 3).
+    async levelsFor(pairs) {
+      if (pairs.length === 0) return [];
+      const { rows } = await query(
+        "SELECT p.doc_id, p.user_id, CASE WHEN d.owner_id = p.user_id THEN 'owner' ELSE a.level END AS level " +
+          'FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS p(doc_id, user_id, ord) ' +
+          'LEFT JOIN documents d ON d.id = p.doc_id ' +
+          'LEFT JOIN document_access a ON a.document_id = p.doc_id AND a.user_id = p.user_id ' +
+          'ORDER BY p.ord',
+        [pairs.map((x) => x.docId), pairs.map((x) => x.userId)]
+      );
+      return rows.map((r) => ({ docId: r.doc_id, userId: r.user_id, level: r.level }));
     },
 
     async listAccess(id) {

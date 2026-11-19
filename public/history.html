@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>History - CollabDocs</title>
+  <style>
+    body { font-family: sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+    li { margin: 0.3rem 0; }
+    pre { white-space: pre-wrap; border: 1px solid #ddd; padding: 0.5rem; min-height: 3rem; }
+    #message { min-height: 1.2rem; }
+  </style>
+</head>
+<body>
+  <!-- Phase 4 (P4-D7c 7c-8): revision history for the Owner and Editors. The server decides who may see it. -->
+  <p><a id="back" href="/">&larr; Back to the document</a></p>
+  <h1>History</h1>
+  <p id="message" role="status"></p>
+  <ul id="list"></ul>
+  <h2 id="shown-title">Select a revision</h2>
+  <pre id="shown"></pre>
+  <button id="restore" type="button" disabled>Restore this revision</button>
+  <script>
+    const id = new URLSearchParams(location.search).get('id');
+    const base = '/api/docs/' + encodeURIComponent(id);
+    const $ = (name) => document.getElementById(name);
+    $('back').href = '/doc.html?id=' + encodeURIComponent(id);
+    const kinds = { baseline: 'Earlier text', checkpoint: 'Saved text', before_restore: 'Text before a restore', restore: 'Restored' };
+    let selected = null;
+    let seenVersion = null; // the document version when this page was opened (P4-D4 4b: what the restorer saw)
+
+    function say(text) {
+      $('message').textContent = text;
+    }
+
+    async function call(method, url, body) {
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          headers: body ? { 'Content-Type': 'application/json' } : {},
+          body: body ? JSON.stringify(body) : undefined
+        });
+      } catch (err) {
+        say('Network error; try again.');
+        return null;
+      }
+      if (res.status === 401) {
+        location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
+        return null;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        say(res.status === 403 ? 'Only the owner and editors can see the history.' : res.status === 409
+          ? 'The document changed since you opened this page; nothing was restored. Reload to see the latest version.' : (data && data.error) || 'Failed (' + res.status + ')');
+        return null;
+      }
+      return { data };
+    }
+
+    async function load() {
+      const result = await call('GET', base + '/revisions');
+      const list = $('list');
+      list.textContent = '';
+      if (!result) return;
+      if (result.data.length === 0) say('No earlier revisions yet.');
+      for (const r of result.data) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '#' + r.number + ' ' + (kinds[r.kind] || r.kind) + (r.restoredFrom ? ' (from #' + r.restoredFrom + ')' : '') +
+          ', ' + new Date(r.createdAt).toLocaleString() + (r.byMe ? ', by you' : '');
+        button.addEventListener('click', () => show(r.number));
+        item.appendChild(button);
+        list.appendChild(item);
+      }
+    }
+
+    async function show(number) {
+      const result = await call('GET', base + '/revisions/' + number);
+      if (!result) return;
+      selected = number;
+      $('shown-title').textContent = 'Revision #' + number;
+      $('shown').textContent = result.data.content;
+      $('restore').disabled = false;
+    }
+
+    // Restore carries the version the restorer has seen (P4-D4 4b): the one read when the page was opened, so a
+    // save by someone else since then answers 409 instead of being replaced unseen. After a restore the page
+    // has seen the new version.
+    $('restore').addEventListener('click', async () => {
+      if (selected === null || seenVersion === null) return;
+      const result = await call('POST', base + '/revisions/' + selected + '/restore', { version: seenVersion });
+      if (result) {
+        seenVersion = result.data.version;
+        say('Restored revision #' + selected + '. Nothing was deleted: the replaced text is in the history.');
+        await load();
+      }
+    });
+
+    (async () => {
+      const doc = await call('GET', base);
+      if (doc) seenVersion = doc.data.version;
+      await load();
+    })();
+  </script>
+</body>
+</html>

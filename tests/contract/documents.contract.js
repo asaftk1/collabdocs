@@ -14,12 +14,12 @@ async function newUser(storage) {
   return id;
 }
 
-async function rejectsAsProgrammingError(promise) {
-  await assert.rejects(promise, (err) => !(err instanceof StorageUnavailableError) && err instanceof Error);
-}
-
 module.exports = function documentsContract(label, make) {
-  test(label + ': create, then findOne with the owner condition', async () => {
+  // 4d: findOne is gone (the last owner-conditioned method). Its claims: "create, then read back" -> this
+  // case reads with load; "ids without regard to case" -> the P4 load case; "the repository has no ownership
+  // rule; the condition decides" and "conditions are equality only" are retired with the conditions themselves
+  // (ownership is the domain's: tests/api/sharing-rights.test.js, tests/unit/domain-access.test.js).
+  test(label + ': create, then read back with load', async () => {
     const { storage } = await make();
     const ownerId = await newUser(storage);
     const id = crypto.randomUUID();
@@ -31,42 +31,8 @@ module.exports = function documentsContract(label, make) {
     assert.equal(doc.ownerId, ownerId);
     assert.ok(doc.createdAt instanceof Date && doc.updatedAt instanceof Date);
     assert.equal(doc.createdAt.getTime(), doc.updatedAt.getTime());
-    assert.deepEqual(await storage.documents.findOne({ id, ownerId }), doc);
-  });
-
-  test(label + ': ids are matched without regard to case and returned in lower case (uuid columns)', async () => {
-    const { storage } = await make();
-    const ownerId = await newUser(storage);
-    const id = crypto.randomUUID();
-    await storage.documents.create({ id, title: 'T', ownerId, now: new Date() });
-    const found = await storage.documents.findOne({ id: id.toUpperCase(), ownerId: ownerId.toUpperCase() });
-    assert.equal(found.id, id);
-    assert.equal(found.ownerId, ownerId);
-  });
-
-  test(label + ': the repository has no ownership rule; the condition decides (another owner gets null)', async () => {
-    const { storage } = await make();
-    const a = await newUser(storage);
-    const b = await newUser(storage);
-    const id = crypto.randomUUID();
-    await storage.documents.create({ id, title: 'A', ownerId: a, now: new Date() });
-    assert.equal(await storage.documents.findOne({ id, ownerId: b }), null);
-    assert.equal((await storage.documents.findOne({ id })).ownerId, a);
-  });
-
-  // Phase 4c: list(where), updateWhere and deleteWhere are gone (4c point 1); findOne keeps its condition
-  // rules until 4d removes it with the real-time join's last use.
-  test(label + ': findOne conditions are equality on id, ownerId, version only; unknown, undefined or empty is a programming error', async () => {
-    const { storage } = await make();
-    const a = await newUser(storage);
-    const doc = await storage.documents.create({ id: crypto.randomUUID(), title: 'T', ownerId: a, now: new Date() });
-    const d = storage.documents;
-    await rejectsAsProgrammingError(d.findOne({ id: doc.id, title: 'T' }));
-    await rejectsAsProgrammingError(d.findOne({ id: doc.id, ownerId: undefined }));
-    await rejectsAsProgrammingError(d.findOne({}));
-    const stored = await d.findOne({ id: doc.id, ownerId: a });
-    assert.equal(stored.title, 'T');
-    assert.equal(stored.version, 1, 'nothing was written');
+    const { collaborators, lastRevisionNumber, lastRevisionAt, lastRevisionVersion, lastSavedBy, ...stored } = await storage.documents.load(id);
+    assert.deepEqual(stored, doc);
   });
 
   test(label + ': creating a document for an unknown owner is a storage error (foreign key)', async () => {
@@ -316,6 +282,26 @@ module.exports = function documentsContract(label, make) {
     assert.deepEqual(await storage.documents.listAccess(id), []);
     assert.deepEqual((await storage.documents.listForUser(friend)).filter((d) => d.id === id), []);
     assert.equal(await storage.documents.delete(id), false);
+  });
+
+  test(label + ': P4 levelsFor: the current level of many (document, user) pairs in one call (4d point 3)', async () => {
+    const { storage } = await make();
+    const [owner, editor, viewer, stranger] = await Promise.all([newUser(storage), newUser(storage), newUser(storage), newUser(storage)]);
+    const id = await newDoc(storage, owner);
+    const gone = await newDoc(storage, owner);
+    await storage.documents.changeAccess(id, () => ({ grant: { userId: editor, level: 'editor', grantedAt: T(1) } }));
+    await storage.documents.changeAccess(id, () => ({ grant: { userId: viewer, level: 'viewer', grantedAt: T(1) } }));
+    await storage.documents.delete(gone);
+    const pairs = [[id, owner], [id, editor], [id, viewer], [id, stranger], [gone, owner]].map(([docId, userId]) => ({ docId, userId }));
+    const rows = await storage.documents.levelsFor(pairs);
+    assert.deepEqual(
+      rows.map((r) => r.level),
+      ['owner', 'editor', 'viewer', null, null]
+    );
+    assert.deepEqual(rows.map((r) => [r.docId, r.userId]), pairs.map((p) => [p.docId, p.userId]), 'one row per pair, in order');
+    assert.deepEqual(await storage.documents.levelsFor([]), []);
+    const upper = await storage.documents.levelsFor([{ docId: id.toUpperCase(), userId: editor }]);
+    assert.equal(upper[0].level, 'editor', 'ids are matched without regard to case');
   });
 
   test(label + ': P4 users.findByEmail compares in lower case; poolWaiting is a count', async () => {

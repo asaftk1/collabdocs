@@ -17,7 +17,6 @@
 const { StorageUnavailableError } = require('../../src/errors');
 
 const maxInteger = 2147483647;
-const documentWhere = new Set(['id', 'ownerId', 'version']);
 
 function createFakeClock(start = Date.parse('2026-01-01T00:00:00.000Z')) {
   let now = start;
@@ -29,26 +28,9 @@ function createFakeClock(start = Date.parse('2026-01-01T00:00:00.000Z')) {
   };
 }
 
-function checkCondition(where, allowed, what) {
-  const keys = Object.keys(where || {});
-  if (keys.length === 0) {
-    throw new Error('empty ' + what);
-  }
-  for (const key of keys) {
-    if (!allowed.has(key)) {
-      throw new Error('unknown ' + what + ' field: ' + key);
-    }
-    if (where[key] === undefined) {
-      throw new Error('undefined value in ' + what + ': ' + key);
-    }
-  }
-  return keys;
-}
-
 // id and ownerId are uuid columns in Postgres: compared without regard to case, returned in lower case.
 const uuidFields = new Set(['id', 'ownerId']);
 const norm = (key, value) => (uuidFields.has(key) && typeof value === 'string' ? value.toLowerCase() : value);
-const matches = (row, where) => Object.keys(where).every((key) => row[key] === norm(key, where[key]));
 const copyDoc = (d) => ({
   id: d.id,
   title: d.title,
@@ -112,13 +94,6 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       };
       docs.push(doc);
       return copyDoc(doc);
-    },
-
-    async findOne(where) {
-      checkCondition(where, documentWhere, 'condition');
-      gate();
-      const doc = docs.find((d) => matches(d, where));
-      return doc ? copyDoc(doc) : null;
     },
 
     // ----- Phase 4 (P4-D7b 7b-1) -----
@@ -206,6 +181,15 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
         .filter(({ d }) => d.ownerId === userId || shared.has(d.id))
         .sort((a, b) => b.d.updatedAt - a.d.updatedAt || a.i - b.i)
         .map(({ d }) => ({ id: d.id, title: d.title, updatedAt: new Date(d.updatedAt) }));
+    },
+
+    async levelsFor(pairs) {
+      gate();
+      return pairs.map(({ docId, userId }) => {
+        const doc = docs.find((d) => d.id === norm('id', docId));
+        const grant = doc && grants.find((g) => g.docId === doc.id && g.userId === userId);
+        return { docId, userId, level: !doc ? null : doc.ownerId === userId ? 'owner' : grant ? grant.level : null };
+      });
     },
 
     async listAccess(id) {

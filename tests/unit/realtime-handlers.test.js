@@ -113,12 +113,12 @@ test('join: a storage error at either call -> unavailable, logged as a storage e
     const client = await connect(alice);
     app.storage.failNext(1); // the session lookup
     assert.deepEqual(await client.join({ docId: own }), { error: 'unavailable' });
-    const realFindOne = app.storage.documents.findOne;
-    app.storage.documents.findOne = async () => {
+    const realLoad = app.storage.documents.load; // 4d: the join reads with load (findOne is gone)
+    app.storage.documents.load = async () => {
       throw new Error('lost the connection');
     };
     assert.deepEqual(await client.join({ docId: own }), { error: 'unavailable' }, 'the document lookup');
-    app.storage.documents.findOne = realFindOne;
+    app.storage.documents.load = realLoad;
     const errors = app.lines.filter((l) => l.msg === 'storage error').map((l) => l.error);
     assert.deepEqual(errors, ['injected failure (fault switch)', 'lost the connection']);
     assert.deepEqual(app.metrics.errorKinds(), ['storage', 'storage']);

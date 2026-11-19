@@ -10,9 +10,15 @@ function createMemoryRealtime() {
   const broadcasts = []; // { docId, event, payload }
   const disconnectedSessions = []; // token hashes
   const disconnectedIds = [];
+  const disconnectedFromDoc = []; // { docId, userId }
 
   function view(client) {
-    return { userId: client.userId, tokenHash: client.tokenHash, inDoc: (docId) => client.docs.has(docId) };
+    return {
+      userId: client.userId,
+      tokenHash: client.tokenHash,
+      inDoc: (docId) => client.docs.has(docId.toLowerCase()),
+      canEdit: (docId) => client.rights.get(docId.toLowerCase()) === true
+    };
   }
 
   function deliver(docId, event, payload, except) {
@@ -45,6 +51,7 @@ function createMemoryRealtime() {
         userId: result.userId,
         tokenHash: result.tokenHash,
         docs: new Set(),
+        rights: new Map(), // docId -> canEdit, stored at join (Phase 4)
         received: [],
         connected: true,
         // join without an ack function is ignored (no handler call), as in the Socket.IO adapter.
@@ -52,11 +59,15 @@ function createMemoryRealtime() {
           if (!ack) {
             return undefined;
           }
-          const answer = await handlers.onJoin(view(client), msg);
-          if (answer.ok) {
-            client.docs.add(msg.docId);
+          // One canonical (lower-case) id, as in the Socket.IO adapter (4d review 1).
+          const docId = msg && typeof msg.docId === 'string' ? msg.docId.toLowerCase() : null;
+          const answer = await handlers.onJoin(view(client), { ...msg, docId });
+          if (!answer.ok) {
+            return answer;
           }
-          return answer;
+          client.docs.add(docId);
+          client.rights.set(docId, answer.canEdit === true);
+          return { ok: true }; // the ack is exactly { ok: true }, as in the Socket.IO adapter
         },
         edit(msg) {
           const relay = handlers.onEdit(view(client), msg);
@@ -84,8 +95,22 @@ function createMemoryRealtime() {
       }
     },
 
+    disconnectFromDoc(docId, userId) {
+      disconnectedFromDoc.push({ docId, userId });
+      for (const client of [...clients.values()]) {
+        if (client.docs.has(docId) && (!userId || client.userId === userId)) {
+          remove(client);
+        }
+      }
+    },
+
     localConnections() {
-      return [...clients.values()].map((c) => ({ id: c.id, tokenHash: c.tokenHash }));
+      return [...clients.values()].map((c) => ({
+        id: c.id,
+        tokenHash: c.tokenHash,
+        userId: c.userId,
+        docs: [...c.rights].map(([docId, canEdit]) => ({ docId, canEdit }))
+      }));
     },
 
     disconnectLocal(ids) {
@@ -111,7 +136,8 @@ function createMemoryRealtime() {
     // Test inspection.
     broadcasts,
     disconnectedSessions,
-    disconnectedIds
+    disconnectedIds,
+    disconnectedFromDoc
   };
   return gateway;
 }

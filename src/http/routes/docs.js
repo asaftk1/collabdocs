@@ -147,6 +147,7 @@ function registerDocRoutes(app, { documents, revisions, users, realtime, now }) 
     if (!(await documents.delete(doc.id))) {
       throw new NotFoundError();
     }
+    realtime.disconnectFromDoc(doc.id); // everyone's sockets on it (P4-D7c 7c-6); their rejoin gets not_found
     res.status(204).end();
   }));
 
@@ -175,14 +176,21 @@ function registerDocRoutes(app, { documents, revisions, users, realtime, now }) 
     const target = await users.findByEmail(body.email.trim());
     const at = now();
     let entry = null;
+    let levelChanged = false;
     const result = await documents.changeAccess(req.params.id, (state) => {
       const doc = Document.load(state);
+      const before = target ? doc.levelOf(target.id) : null;
       const grant = doc.share(req.userId, target ? target.id : null, body.level, at);
       entry = grant || doc.collaborators.find((c) => c.userId === target.id);
+      levelChanged = Boolean(grant) && before !== null;
       return grant ? { grant } : null;
     });
     if (!result) {
       throw new NotFoundError();
+    }
+    if (levelChanged) {
+      // A level change (lowered or raised): the member's sockets rejoin and get the new edit right (7c-6).
+      realtime.disconnectFromDoc(req.params.id.toLowerCase(), entry.userId);
     }
     res.json({ userId: entry.userId, email: target.email, level: entry.level, grantedAt: entry.grantedAt.toISOString() });
   }));
@@ -196,6 +204,7 @@ function registerDocRoutes(app, { documents, revisions, users, realtime, now }) 
     if (!result) {
       throw new NotFoundError();
     }
+    realtime.disconnectFromDoc(req.params.id.toLowerCase(), req.userId); // the leaver's other tabs (7c-6)
     res.status(204).end();
   }));
 
@@ -207,6 +216,9 @@ function registerDocRoutes(app, { documents, revisions, users, realtime, now }) 
     );
     if (!result) {
       throw new NotFoundError();
+    }
+    if (result.change) {
+      realtime.disconnectFromDoc(req.params.id.toLowerCase(), target); // the removed member's sockets (7c-6)
     }
     res.status(204).end();
   }));

@@ -2,7 +2,9 @@
 // The only file of the app that imports socket.io (AC5). It translates Socket.IO events into calls to the
 // library-free handlers (src/realtime/handlers.js) and sends their answers unchanged.
 // Websocket transport only (no long-polling, so nginx needs no sticky sessions). One room per document
-// ("doc:<id>") and one per session ("session:<token hash>", for logout).
+// ("doc:<id>"), one per session ("session:<token hash>", for logout) and, since Phase 4, one per document and
+// user ("doc:<id>:user:<userId>", for disconnectFromDoc; 4d point 2). The edit right stored at join is kept
+// on the socket (socket.data.rights, 4d point 1).
 const { Server } = require('socket.io');
 
 // The handshake rejection the client sees: the same message and data.code as in Phase 2.
@@ -20,7 +22,8 @@ function createSocketIoGateway({ fanout = null } = {}) {
     return {
       userId: socket.data.userId,
       tokenHash: socket.data.tokenHash,
-      inDoc: (docId) => socket.rooms.has('doc:' + docId)
+      inDoc: (docId) => socket.rooms.has('doc:' + docId.toLowerCase()),
+      canEdit: (docId) => socket.data.rights[docId.toLowerCase()] === true
     };
   }
 
@@ -35,6 +38,7 @@ function createSocketIoGateway({ fanout = null } = {}) {
         }
         socket.data.userId = result.userId;
         socket.data.tokenHash = result.tokenHash;
+        socket.data.rights = {};
         next();
       });
 
@@ -45,11 +49,20 @@ function createSocketIoGateway({ fanout = null } = {}) {
           if (typeof ack !== 'function') {
             return;
           }
-          const answer = await handlers.onJoin(view(socket), msg);
-          if (answer.ok) {
-            socket.join('doc:' + msg.docId);
+          // One canonical id (uuids are case-insensitive): rooms, rights and disconnectFromDoc agree (4d review 1).
+          const docId = msg && typeof msg.docId === 'string' ? msg.docId.toLowerCase() : null;
+          // The per-user room is joined BEFORE the access check, so an access change that lands while the
+          // check runs still reaches this socket (4d review 2); it is left again if the join is refused.
+          const userRoom = 'doc:' + docId + ':user:' + socket.data.userId;
+          if (docId) socket.join(userRoom);
+          const answer = await handlers.onJoin(view(socket), { ...msg, docId });
+          if (!answer.ok || !socket.connected) {
+            if (docId && !socket.data.rights[docId]) socket.leave(userRoom);
+            return ack(answer.ok ? { error: 'not_found' } : answer);
           }
-          ack(answer);
+          socket.data.rights[docId] = answer.canEdit === true;
+          socket.join('doc:' + docId);
+          ack({ ok: true }); // exactly { ok: true }: the stored right never reaches the client
         });
 
         // Relayed to everyone in the room except the sender.
@@ -76,8 +89,20 @@ function createSocketIoGateway({ fanout = null } = {}) {
       io.in('session:' + tokenHash).disconnectSockets(true);
     },
 
+    // Phase 4 (P4-D7c 7c-6): one user's sockets on a document, or everyone's (no userId), on every replica
+    // (through the fan-out when Redis is up). A disconnect closes the whole socket (4d point 5); the client
+    // reconnects and joins again, and join decides anew.
+    disconnectFromDoc(docId, userId) {
+      io.in(userId ? 'doc:' + docId + ':user:' + userId : 'doc:' + docId).disconnectSockets(true);
+    },
+
     localConnections() {
-      return [...io.of('/').sockets.values()].map((s) => ({ id: s.id, tokenHash: s.data.tokenHash }));
+      return [...io.of('/').sockets.values()].map((s) => ({
+        id: s.id,
+        tokenHash: s.data.tokenHash,
+        userId: s.data.userId,
+        docs: Object.entries(s.data.rights).map(([docId, canEdit]) => ({ docId, canEdit }))
+      }));
     },
 
     disconnectLocal(ids) {

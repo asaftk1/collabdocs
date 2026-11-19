@@ -4,6 +4,9 @@
 const { storageCause } = require('../errors');
 const { readToken, sha256 } = require('../http/middleware/session');
 const { uuidPattern } = require('../ids');
+const { Document } = require('../domain/document');
+const { AccessLevel } = require('../domain/access-level');
+const { DomainError } = require('../domain/errors');
 
 const hashPattern = /^[0-9a-f]{64}$/;
 
@@ -40,9 +43,12 @@ function createRealtimeHandlers({ sessions, documents, log }) {
     return { ok: true, userId: session.userId, tokenHash };
   }
 
-  // join { docId } -> { ok: true } | { error: "not_found" } | { error: "unavailable" }.
-  // Ownership and the session are checked again here (AC4): another user's document is "not_found".
-  // Two repository calls (P3-B): the session is still live, then the document with the owner condition.
+  // join { docId } -> { ok: true, canEdit } | { error: "not_found" } | { error: "unavailable" }.
+  // The session is checked again, then the domain decides (P4-D5 socket path): a non-member gets "not_found";
+  // a member joins, and the edit right at join time (canEdit) is stored by the gateway, which acks exactly
+  // { ok: true } (pinned by frozen tests; 4d point 1). Two repository calls: the session, then the document.
+  // A stored row that breaks an invariant is logged (kind="invariant") and answered "not_found": the page
+  // works without real-time, and its GET answers the 500 (P4-D7c 7c-4).
   async function onJoin(connection, msg) {
     const docId = msg && msg.docId;
     if (typeof docId !== 'string' || !uuidPattern.test(docId)) {
@@ -53,24 +59,34 @@ function createRealtimeHandlers({ sessions, documents, log }) {
       if (!session) {
         return { error: 'not_found' };
       }
-      const doc = await documents.findOne({ id: docId, ownerId: session.userId });
-      if (!doc) {
+      const state = await documents.load(docId);
+      if (!state) {
         return { error: 'not_found' };
       }
+      const doc = Document.load(state);
+      if (!doc.canRead(session.userId)) {
+        return { error: 'not_found' };
+      }
+      return { ok: true, canEdit: doc.canEdit(session.userId) };
     } catch (err) {
+      if (err instanceof DomainError) {
+        log.error('stored document breaks an invariant: ' + docId, err, 'invariant');
+        return { error: 'not_found' };
+      }
       log.error('storage error', storageCause(err), 'storage');
       return { error: 'unavailable' };
     }
-    return { ok: true };
   }
 
   // edit { docId, base, from, to, text }: relayed to the other members of the document, only from a
-  // connection that joined it. No storage access, so relaying keeps working during a database outage.
+  // connection that joined it with the edit right (a Viewer's edits are dropped, P4-D3). Only the right stored
+  // at join is checked: no storage access, so relaying keeps working during a database outage (P2-D3c).
   function onEdit(connection, msg) {
-    if (!msg || typeof msg.docId !== 'string' || !connection.inDoc(msg.docId)) {
+    if (!msg || typeof msg.docId !== 'string' || !connection.inDoc(msg.docId) || !connection.canEdit(msg.docId)) {
       return null;
     }
-    const { docId, base, from, to, text } = msg;
+    const { base, from, to, text } = msg;
+    const docId = msg.docId.toLowerCase(); // the canonical id of the rooms (4d review 1)
     if (typeof base !== 'string' || !hashPattern.test(base) || !Number.isInteger(from) || !Number.isInteger(to) ||
         from < 0 || to < from || typeof text !== 'string') {
       return null;
@@ -100,6 +116,42 @@ function createRealtimeHandlers({ sessions, documents, log }) {
     if (dead.length > 0) {
       gateway.disconnectLocal(dead);
       log('info', { msg: 'session sweep', disconnected: dead.length });
+    }
+    await sweepAccess(gateway, connections.filter((c) => live.has(c.tokenHash)));
+  }
+
+  // Access re-check (P4-D7c 7c-6 option (b)): an access change normally disconnects the affected sockets on
+  // every replica (disconnectFromDoc through the fan-out). With Redis down that reaches only the local
+  // replica, so the sweep also asks for the current level of every (document, user) pair joined here, in ONE
+  // lookup, and disconnects every connection whose level is gone or whose edit right changed. If the lookup
+  // fails, nobody is disconnected (P2-D3c). This bounds a missed revoke to one sweep interval.
+  async function sweepAccess(gateway, connections) {
+    const pairs = new Map();
+    for (const c of connections) {
+      for (const d of c.docs) pairs.set(d.docId + ' ' + c.userId, { docId: d.docId, userId: c.userId });
+    }
+    if (pairs.size === 0) {
+      return;
+    }
+    const asked = [...pairs.keys()];
+    let rows;
+    try {
+      rows = await documents.levelsFor([...pairs.values()]);
+    } catch (err) {
+      log.error('access sweep skipped', storageCause(err), 'storage');
+      return;
+    }
+    // Matched by position (rows come back in the order asked), never by the returned id's spelling.
+    const level = new Map(asked.map((key, i) => [key, rows[i] ? rows[i].level : undefined]));
+    const stale = connections
+      .filter((c) => c.docs.some((d) => {
+        const current = level.get(d.docId + ' ' + c.userId);
+        return current === null || current === undefined || AccessLevel.allows(current, 'edit') !== d.canEdit;
+      }))
+      .map((c) => c.id);
+    if (stale.length > 0) {
+      gateway.disconnectLocal(stale);
+      log('info', { msg: 'access sweep', disconnected: stale.length });
     }
   }
 

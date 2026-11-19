@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Share - CollabDocs</title>
+  <style>
+    body { font-family: sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    td, th { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid #ddd; }
+    #message { min-height: 1.2rem; }
+  </style>
+</head>
+<body>
+  <!-- Phase 4 (P4-D7c 7c-8): the owner's access list. Only the owner may open it; the server decides. -->
+  <p><a id="back" href="/">&larr; Back to the document</a></p>
+  <h1>Who has access</h1>
+  <p id="message" role="status"></p>
+  <table><tbody id="list"></tbody></table>
+  <form id="grant">
+    <label>Email <input id="email" type="email" required></label>
+    <label>Access
+      <select id="level"><option value="editor">Can edit</option><option value="viewer">Can view</option></select>
+    </label>
+    <button type="submit">Share</button>
+  </form>
+  <script>
+    const id = new URLSearchParams(location.search).get('id');
+    const path = '/api/docs/' + encodeURIComponent(id) + '/access';
+    const $ = (name) => document.getElementById(name);
+    $('back').href = '/doc.html?id=' + encodeURIComponent(id);
+
+    function say(text) {
+      $('message').textContent = text;
+    }
+
+    // One answer handler for every call: 401 -> login, an error body -> its text.
+    async function call(method, url, body) {
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          headers: body ? { 'Content-Type': 'application/json' } : {},
+          body: body ? JSON.stringify(body) : undefined
+        });
+      } catch (err) {
+        say('Network error; try again.');
+        return null;
+      }
+      if (res.status === 401) {
+        location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
+        return null;
+      }
+      const data = res.status === 204 ? null : await res.json().catch(() => null);
+      if (!res.ok) {
+        say(res.status === 403 ? 'Only the owner can manage access.' : res.status === 429 ? 'Too many attempts; wait a minute.' : (data && data.error) || 'Failed (' + res.status + ')');
+        return null;
+      }
+      return { data };
+    }
+
+    async function load() {
+      const result = await call('GET', path);
+      const list = $('list');
+      list.textContent = '';
+      if (!result) return;
+      for (const grant of result.data) {
+        const row = document.createElement('tr');
+        const who = document.createElement('td');
+        who.textContent = grant.email;
+        const level = document.createElement('td');
+        const select = document.createElement('select');
+        for (const [value, label] of [['editor', 'Can edit'], ['viewer', 'Can view']]) {
+          const option = document.createElement('option');
+          option.value = value;
+          option.textContent = label;
+          select.appendChild(option);
+        }
+        select.value = grant.level;
+        select.addEventListener('change', () => share(grant.email, select.value));
+        level.appendChild(select);
+        const remove = document.createElement('td');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Remove';
+        button.addEventListener('click', async () => {
+          if (await call('DELETE', path + '/' + encodeURIComponent(grant.userId))) {
+            say('Removed ' + grant.email + '.');
+            await load();
+          }
+        });
+        remove.appendChild(button);
+        row.appendChild(who);
+        row.appendChild(level);
+        row.appendChild(remove);
+        list.appendChild(row);
+      }
+    }
+
+    async function share(email, level) {
+      const result = await call('PUT', path, { email, level });
+      if (result) {
+        say('Shared with ' + result.data.email + '.');
+        await load();
+      }
+    }
+
+    $('grant').addEventListener('submit', (event) => {
+      event.preventDefault();
+      share($('email').value, $('level').value);
+    });
+
+    load();
+  </script>
+</body>
+</html>
