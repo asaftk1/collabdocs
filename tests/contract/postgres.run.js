@@ -3,7 +3,7 @@
 // not published to the host), with DATABASE_URL from the app service. Every case writes its own
 // randomly named users and documents, so it does not depend on what is already in the database.
 const { after } = require('node:test');
-const { createPostgresStorage } = require('../../src/adapters/postgres');
+const { createPostgresStorage } = require('../../src/infrastructure/adapters/postgres');
 const documentsContract = require('./documents.contract');
 const sessionsContract = require('./sessions.contract');
 const usersContract = require('./users.contract');

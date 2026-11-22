@@ -2,12 +2,12 @@
 // (P3-D4: nothing outside the process is reached). Shared by the unit handler and middleware tests.
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createApp } = require('../../src/app');
-const { createLog } = require('../../src/log');
+const { createApp } = require('../../src/web/app');
+const { createLog } = require('../../src/infrastructure/log');
 const { createMemoryStorage, createFakeClock } = require('./memory-storage');
 const { createMemoryRealtime } = require('./memory-realtime');
 const { createMemoryIdentity } = require('./memory-identity');
-const { createRealtimeHandlers } = require('../../src/realtime/handlers');
+const { createRealtimeHandlers } = require('../../src/web/realtime/handlers');
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 

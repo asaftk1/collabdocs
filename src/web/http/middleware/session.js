@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { UnauthenticatedError, toStorageError } = require('../../errors');
+const { UnauthenticatedError, toStorageError } = require('../../../infrastructure/errors');
 
 // Sessions (P2-D2, P2-D2b): a random 32-byte token in an HttpOnly cookie; only its SHA-256 hash is stored.
 // No passwords are stored here: WorkOS proves identity (P2-E13).
@@ -28,7 +28,7 @@ function readToken(req) {
   return value !== null && tokenPattern.test(value) ? value : null;
 }
 
-// sessions: the SessionRepository (src/ports/storage.js).
+// sessions: the SessionRepository (src/infrastructure/ports/storage.js).
 function createSessions({ sessions, secureCookie }) {
   const cookieSuffix = secureCookie ? '; Secure' : '';
 

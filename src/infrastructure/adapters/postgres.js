@@ -1,5 +1,5 @@
 // Storage adapter for PostgreSQL (P3-D2, 2A-S): implements DocumentRepository, SessionRepository and
-// UserRepository (src/ports/storage.js) on one pg Pool. This is the only file of the app that imports pg
+// UserRepository (src/infrastructure/ports/storage.js) on one pg Pool. This is the only file of the app that imports pg
 // (AC5; scripts/init-schema.js is a separate process, P3-D1).
 // Every driver error becomes StorageUnavailableError, with the driver error kept as its cause.
 const { Pool } = require('pg');
@@ -17,7 +17,7 @@ function toDocument(row) {
   };
 }
 
-// Phase 4: the plain state Document.load() takes (src/ports/storage.js DocumentState). grants come from
+// Phase 4: the plain state Document.load() takes (src/infrastructure/ports/storage.js DocumentState). grants come from
 // json_agg, so their times arrive as text.
 function toState(row, grants) {
   return {

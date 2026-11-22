@@ -16,13 +16,23 @@ const root = path.join(__dirname, '..', '..');
 // Approved allow-list (P4-D7d 7d-2, 7d-5): each file may change in Phase 4, for its reason only. Every change
 // comes with an "old claim -> the test that now proves it" mapping, shown per sub-phase.
 const allowed = {
-  'tests/contract/documents.contract.js': 'its port methods are replaced by the plain-data port (P4-D7b 7b-1), 4b',
-  'tests/fakes/memory-storage.js': 'the in-memory storage implements the new port methods (P4-D7b), 4b',
+  'tests/contract/documents.contract.js': 'its port methods are replaced by the plain-data port (P4-D7b 7b-1), 4b; then path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/fakes/memory-storage.js': 'the in-memory storage implements the new port methods (P4-D7b), 4b; then path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
   'tests/unit/handlers-docs.test.js': 'handlers call the domain; the 2147483647 answers keep their meaning (P4-D2), 4c',
   'tests/unit/realtime-handlers.test.js': '4c: documents.create needs now; 4d: join asks the domain, edits check the stored right, the sweep re-checks access (P4-D5, P4-D7c)',
   'tests/fakes/memory-realtime.js': 'the in-memory gateway implements disconnectFromDoc and the richer localConnections (P4-D7c 7c-6), 4d',
   'tests/run.js': 'the count floors read from tests/test-counts.json (P4-D7d 7d-5 (a)), 4a',
-  'tests/unit/contracts.test.js': 'its fault-switch test called documents.list(where), removed in 4c; now listForUser, same claim (4c point 2, approved 2026-11-19)'
+  'tests/unit/contracts.test.js': 'its fault-switch test called documents.list(where), removed in 4c; now listForUser, same claim (4c point 2, approved 2026-11-19); then path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/unit/architecture.test.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/unit/middleware.test.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/unit/public-collision.test.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/unit/workos-adapter.test.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/unit/metrics.test.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/fakes/test-app.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/contract/sessions.contract.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/contract/users.contract.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/contract/postgres.run.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)',
+  'tests/contract/workos.run.js': 'path-only change after src/ restructure by layer, claim unchanged (2026-11-22)'
 };
 
 // The one named exception to the skip check (4a point A): the opt-in staging group skips itself when the

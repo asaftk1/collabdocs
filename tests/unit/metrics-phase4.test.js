@@ -2,7 +2,7 @@
 // stay byte-identical (tests/unit/metrics.test.js, unchanged).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createMetrics } = require('../../src/adapters/prometheus');
+const { createMetrics } = require('../../src/infrastructure/adapters/prometheus');
 
 test('db_pool_waiting: 0 until a source is set, then the source value at each render', async () => {
   const m = createMetrics({ authProvider: 'workos' });

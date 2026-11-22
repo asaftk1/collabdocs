@@ -1,19 +1,19 @@
 // Composition root (P3-D5): reads the configuration once, checks it, builds the dependencies, calls
 // createApp(deps), attaches real-time, listens, and owns the shutdown order.
 //
-// Storage is built by src/adapters/postgres.js (3b); real-time by src/adapters/socketio.js with the Redis
-// fan-out of src/adapters/redis-fanout.js, and its rules live in src/realtime/handlers.js (3c).
-// Metrics are built by src/adapters/prometheus.js and the identity provider by src/adapters/workos.js (3d).
+// Storage is built by src/infrastructure/adapters/postgres.js (3b); real-time by src/infrastructure/adapters/socketio.js with the Redis
+// fan-out of src/infrastructure/adapters/redis-fanout.js, and its rules live in src/web/realtime/handlers.js (3c).
+// Metrics are built by src/infrastructure/adapters/prometheus.js and the identity provider by src/infrastructure/adapters/workos.js (3d).
 const http = require('http');
 const path = require('path');
-const { createApp } = require('./src/app');
-const { createLog } = require('./src/log');
-const { createMetrics } = require('./src/adapters/prometheus');
-const { createWorkosProvider } = require('./src/adapters/workos');
-const { createPostgresStorage } = require('./src/adapters/postgres');
-const { createSocketIoGateway } = require('./src/adapters/socketio');
-const { setupRedis } = require('./src/adapters/redis-fanout');
-const { createRealtimeHandlers } = require('./src/realtime/handlers');
+const { createApp } = require('./src/web/app');
+const { createLog } = require('./src/infrastructure/log');
+const { createMetrics } = require('./src/infrastructure/adapters/prometheus');
+const { createWorkosProvider } = require('./src/infrastructure/adapters/workos');
+const { createPostgresStorage } = require('./src/infrastructure/adapters/postgres');
+const { createSocketIoGateway } = require('./src/infrastructure/adapters/socketio');
+const { setupRedis } = require('./src/infrastructure/adapters/redis-fanout');
+const { createRealtimeHandlers } = require('./src/web/realtime/handlers');
 
 // ----- 1. Configuration, read from the environment once -----
 const config = {

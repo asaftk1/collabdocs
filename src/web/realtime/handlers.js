@@ -1,12 +1,12 @@
 // Real-time handlers (P3-D2, 2A-R): the rules of the real-time channel, with no library import. The gateway
-// (src/adapters/socketio.js) calls them and sends their answers unchanged (P2-D3, P2-D3b, P2-D3c, C9).
+// (src/infrastructure/adapters/socketio.js) calls them and sends their answers unchanged (P2-D3, P2-D3b, P2-D3c, C9).
 // The server only relays edits; it never applies them. Persistence stays the REST PUT (version/409).
-const { storageCause } = require('../errors');
+const { storageCause } = require('../../infrastructure/errors');
 const { readToken, sha256 } = require('../http/middleware/session');
 const { uuidPattern } = require('../ids');
-const { Document } = require('../domain/document');
-const { AccessLevel } = require('../domain/access-level');
-const { DomainError } = require('../domain/errors');
+const { Document } = require('../../domain/document');
+const { AccessLevel } = require('../../domain/access-level');
+const { DomainError } = require('../../domain/errors');
 
 const hashPattern = /^[0-9a-f]{64}$/;
 
@@ -20,7 +20,7 @@ function sameOrigin(origin, host) {
   }
 }
 
-// sessions, documents: the repositories (src/ports/storage.js); log: src/log.js.
+// sessions, documents: the repositories (src/infrastructure/ports/storage.js); log: src/infrastructure/log.js.
 function createRealtimeHandlers({ sessions, documents, log }) {
   // Handshake, in the REST status order (P2-D2b): bad Origin, no or malformed cookie -> "unauthorized"
   // without the database; lookup fails -> "unavailable"; no valid session -> "unauthorized".

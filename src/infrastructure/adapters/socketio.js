@@ -1,6 +1,6 @@
-// Real-time adapter for Socket.IO (P3-D2, 2A-R): implements RealtimeGateway (src/ports/realtime.js).
+// Real-time adapter for Socket.IO (P3-D2, 2A-R): implements RealtimeGateway (src/infrastructure/ports/realtime.js).
 // The only file of the app that imports socket.io (AC5). It translates Socket.IO events into calls to the
-// library-free handlers (src/realtime/handlers.js) and sends their answers unchanged.
+// library-free handlers (src/web/realtime/handlers.js) and sends their answers unchanged.
 // Websocket transport only (no long-polling, so nginx needs no sticky sessions). One room per document
 // ("doc:<id>"), one per session ("session:<token hash>", for logout) and, since Phase 4, one per document and
 // user ("doc:<id>:user:<userId>", for disconnectFromDoc; 4d point 2). The edit right stored at join is kept
@@ -14,7 +14,7 @@ function rejection(code) {
   return err;
 }
 
-// fanout: optional { adapter } from src/adapters/redis-fanout.js (cross-replica delivery through Redis).
+// fanout: optional { adapter } from src/infrastructure/adapters/redis-fanout.js (cross-replica delivery through Redis).
 function createSocketIoGateway({ fanout = null } = {}) {
   let io = null;
 

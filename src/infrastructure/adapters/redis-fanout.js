@@ -1,6 +1,6 @@
 // Cross-replica fan-out through Redis pub/sub (P2-D3, P3-D1): the only file of the app that imports redis
 // and @socket.io/redis-adapter (AC5). No seam of its own: it builds the Socket.IO adapter that
-// src/adapters/socketio.js plugs in. setupRedis was moved here from server.js unchanged (3c); the only edits
+// src/infrastructure/adapters/socketio.js plugs in. setupRedis was moved here from server.js unchanged (3c); the only edits
 // are that log and metrics are passed in, the log throttle lives in the function, and the adapter is
 // returned instead of being set on the Socket.IO server here.
 //

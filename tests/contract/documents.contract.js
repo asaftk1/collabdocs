@@ -1,4 +1,4 @@
-// Contract of DocumentRepository (src/ports/storage.js), the executable definition of the interface
+// Contract of DocumentRepository (src/infrastructure/ports/storage.js), the executable definition of the interface
 // (P3-D4). The same cases run on the in-memory implementation (tests/unit/contracts.test.js) and on the
 // real Postgres adapter (tests/stack/contracts.test.js), so drift between the two fails a test.
 //
@@ -6,7 +6,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { StorageUnavailableError } = require('../../src/errors');
+const { StorageUnavailableError } = require('../../src/infrastructure/errors');
 
 async function newUser(storage) {
   const id = crypto.randomUUID();

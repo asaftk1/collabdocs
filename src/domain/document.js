@@ -124,7 +124,7 @@ class Document {
   get lastSavedBy() { return this.#s.lastSavedBy; }
 
   // The aggregate's own fields as plain data, for the storage port (approved in the 4c review): the handler
-  // passes it on, so src/http/ never names the owner field (check (4) of domain-boundary).
+  // passes it on, so src/web/http/ never names the owner field (check (4) of domain-boundary).
   toRecord() {
     const s = this.#s;
     return { id: s.id, title: s.title, ownerId: s.ownerId, content: s.content, version: s.version, createdAt: copyTime(s.createdAt), updatedAt: copyTime(s.updatedAt) };

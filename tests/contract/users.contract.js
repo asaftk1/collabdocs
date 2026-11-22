@@ -1,8 +1,8 @@
-// Contract of UserRepository and of the storage's ping (src/ports/storage.js); see documents.contract.js.
+// Contract of UserRepository and of the storage's ping (src/infrastructure/ports/storage.js); see documents.contract.js.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { StorageUnavailableError } = require('../../src/errors');
+const { StorageUnavailableError } = require('../../src/infrastructure/errors');
 
 const fresh = () => {
   const id = crypto.randomUUID();

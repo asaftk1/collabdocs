@@ -1,4 +1,4 @@
-// The WorkOS adapter (src/adapters/workos.js) on its own, with an injected fetch (no network, NFR1).
+// The WorkOS adapter (src/infrastructure/adapters/workos.js) on its own, with an injected fetch (no network, NFR1).
 // It must turn each kind of answer into the IdentityProvider result, record workos_request_duration_seconds
 // with the Phase 2 outcome labels, return its wait time, and stay out of the request: it writes no log line
 // and never touches the request or response (the handler logs with the request ID and does the P2-E2 sum).
@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createWorkosProvider } = require('../../src/adapters/workos');
+const { createWorkosProvider } = require('../../src/infrastructure/adapters/workos');
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const accessToken = (claims) => [b64({ alg: 'none' }), b64(claims), 'sig'].join('.');
@@ -116,7 +116,7 @@ test('URLs: the sign-in page with the WorkOS provider names, and the logout page
 });
 
 test('the adapter stays out of the request: no logger, no res.locals, no console in its source', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'adapters', 'workos.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'infrastructure', 'adapters', 'workos.js'), 'utf8');
   const code = source.replace(/\/\/.*$/gm, '');
   assert.doesNotMatch(code, /res\.locals|\breq\b|\bres\b/, 'no request or response');
   assert.doesNotMatch(code, /console\.|\blog\s*\(|\blog\.error|process\.std(out|err)/, 'no logging');

@@ -5,9 +5,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
-const { createLog } = require('../../src/log');
-const { errorMapper, route } = require('../../src/http/middleware/error-mapper');
-const errors = require('../../src/errors');
+const { createLog } = require('../../src/infrastructure/log');
+const { errorMapper, route } = require('../../src/web/http/middleware/error-mapper');
+const errors = require('../../src/infrastructure/errors');
 const { startApp } = require('../fakes/test-app');
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

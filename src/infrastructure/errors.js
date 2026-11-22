@@ -1,5 +1,5 @@
 // Error types of the web layer (P3-D3, 3a-A). Route handlers and middleware throw them (or pass them to
-// next()); the error mapper (src/http/middleware/error-mapper.js) turns each one into its HTTP answer.
+// next()); the error mapper (src/web/http/middleware/error-mapper.js) turns each one into its HTTP answer.
 // Every type maps to the exact status and body the API answered in Phase 2 (C1-C14 unchanged).
 // There is no ForbiddenError: another user's document is answered like a missing one, 404 (C3).
 

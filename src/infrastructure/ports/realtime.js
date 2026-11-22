@@ -1,8 +1,8 @@
 // Abstraction layer: the real-time interface (P3-D2, 2A-R). Documentation only, no runtime code (P3-D6).
-// Implemented by src/adapters/socketio.js (production) and tests/fakes/memory-realtime.js (unit tests).
+// Implemented by src/infrastructure/adapters/socketio.js (production) and tests/fakes/memory-realtime.js (unit tests).
 //
 // The gateway only moves messages. Every rule (who may connect, who may join a document, which edits are
-// valid, which sockets the sweep closes) lives in the library-free handlers of src/realtime/handlers.js,
+// valid, which sockets the sweep closes) lives in the library-free handlers of src/web/realtime/handlers.js,
 // which the gateway calls and whose answers it sends unchanged.
 
 /**
@@ -16,7 +16,7 @@
  */
 
 /**
- * The handlers the gateway calls (src/realtime/handlers.js).
+ * The handlers the gateway calls (src/web/realtime/handlers.js).
  * @typedef {Object} RealtimeHandlers
  * @property {(request: { headers: Object }) => Promise<{ ok: true, userId: string, tokenHash: string } | { ok: false, code: 'unauthorized'|'unavailable' }>} authenticate
  *   The handshake. A rejection is sent to the client as an error whose data is { code }.

@@ -1,11 +1,11 @@
-// The metrics module (src/adapters/prometheus.js) keeps every metric of ours byte-identical to Phase 2
+// The metrics module (src/infrastructure/adapters/prometheus.js) keeps every metric of ours byte-identical to Phase 2
 // (P2-D4, contract C10; dashboards and alert rules depend on them): names, help texts, types, labels,
 // buckets and the zero-initialised series. The expected text below was rendered from the Phase 3c code
 // (createMetrics in server.js at d6794c8, unchanged since Phase 2 apart from the API wrapper), before it
 // moved. prom-client's own default metrics (process_*, nodejs_*) are not ours and are not compared.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createMetrics } = require('../../src/adapters/prometheus');
+const { createMetrics } = require('../../src/infrastructure/adapters/prometheus');
 
 const ours = ['http_requests_total', 'http_request_duration_seconds', 'app_errors_total', 'auth_logins_total',
   'auth_login_duration_seconds', 'workos_request_duration_seconds', 'realtime_pubsub_errors_total', 'ws_connections'];

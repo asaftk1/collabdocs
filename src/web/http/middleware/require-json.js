@@ -1,4 +1,4 @@
-const { AppError } = require('../../errors');
+const { AppError } = require('../../../infrastructure/errors');
 
 // POST and PUT must be JSON (CSRF hardening, P2-D2b): a cross-site HTML form cannot send it.
 // This includes logout, so a cross-site form cannot log a user out.

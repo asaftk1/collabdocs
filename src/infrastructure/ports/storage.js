@@ -1,11 +1,11 @@
 // Abstraction layer: the storage interfaces (P3-D2, 2A-S). Documentation only, no runtime code (P3-D6).
 // The executable definition is the shared contract files in tests/contract/, which run against both
-// implementations: src/adapters/postgres.js (production) and tests/fakes/memory-storage.js (unit tests).
+// implementations: src/infrastructure/adapters/postgres.js (production) and tests/fakes/memory-storage.js (unit tests).
 //
 // Rules for every implementation:
 // - The repository knows no business rule (who may do what, versions, revisions): the domain decides
 //   (src/domain/), the handler passes plain values in and out (Phase 4, P4-D7b).
-// - Every failure of the storage itself rejects with StorageUnavailableError (src/errors.js), keeping the
+// - Every failure of the storage itself rejects with StorageUnavailableError (src/infrastructure/errors.js), keeping the
 //   original error as its cause. Expected outcomes (no row, an email conflict) are null, never an error.
 
 /**

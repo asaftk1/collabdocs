@@ -1,5 +1,5 @@
 // Domain errors (P4-D7a, P4-D7c 7c-3). The domain names what went wrong with a code and a business
-// message; the web layer maps the code to its HTTP answer. The domain never imports src/errors.js.
+// message; the web layer maps the code to its HTTP answer. The domain never imports src/infrastructure/errors.js.
 const CODES = Object.freeze([
   'not_member', // 404
   'forbidden', // 403

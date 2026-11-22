@@ -49,11 +49,13 @@ The approved as-built diagram is the **"Architecture diagram (cumulative)"** at 
 | Path | Layer | What |
 |---|---|---|
 | `src/domain/` | domain | `document.js` (aggregate root), `revision.js`, `access-level.js` (rights table), `title.js`, `events.js`, `errors.js` (`DomainError`, 13 codes); imports nothing outside the folder |
-| `src/http/routes/docs.js`, `src/realtime/handlers.js` | web | load plain data, `Document.load`, ask the domain, write plain data back; no permission rule of their own |
-| `src/http/middleware/error-mapper.js` | web | one table from `DomainError` code to 404 / 403 / 400 / 409 / 503 / 500 |
-| `src/ports/storage.js`, `src/ports/realtime.js` | abstraction | plain-data storage port (no owner-conditioned method left); `disconnectFromDoc`; `localConnections()` with user and joined documents |
-| `src/adapters/postgres.js`, `socketio.js`, `prometheus.js` | adapters | CTE save, `FOR UPDATE`, `levelsFor`, pool 20; per-user rooms and lower-case ids; the two new metrics |
+| `src/web/http/routes/docs.js`, `src/web/realtime/handlers.js` | web | load plain data, `Document.load`, ask the domain, write plain data back; no permission rule of their own |
+| `src/web/http/middleware/error-mapper.js` | web | one table from `DomainError` code to 404 / 403 / 400 / 409 / 503 / 500 |
+| `src/infrastructure/ports/storage.js`, `src/infrastructure/ports/realtime.js` | abstraction | plain-data storage port (no owner-conditioned method left); `disconnectFromDoc`; `localConnections()` with user and joined documents |
+| `src/infrastructure/adapters/postgres.js`, `socketio.js`, `prometheus.js` | adapters | CTE save, `FOR UPDATE`, `levelsFor`, pool 20; per-user rooms and lower-case ids; the two new metrics |
 | `public/doc.html`, `share.html`, `history.html` | presentation | R6b-R9; owner's access list; revisions and restore |
+
+**Paths updated 2026-11-22** (source-tree side task, SRC-D1 in `architecture-decisions.md`): `src/` is grouped into `src/domain/`, `src/infrastructure/` (`ports/`, `adapters/`, `errors.js`, `log.js`) and `src/web/` (`app.js`, `http/`, `realtime/`, `ids.js`). Sections 3 and 6 use the new paths; the other sections keep the paths as they were in Phase 4.
 
 ## 4. Status
 Phase 4 is complete: plan `e58c5f7`, 4a `007fa97`, 4b `eb7c3fc`, 4c `c4ae91a`, 4d `a8518d7`, 4e one commit made only when the architect says so. Branch `CollabDoc`, not pushed.
@@ -138,7 +140,7 @@ Phase 4 is complete: plan `e58c5f7`, 4a `007fa97`, 4b `eb7c3fc`, 4c `c4ae91a`, 4
 **Lesson for Phase 5 (method):** compare before/after only with paired runs in one session. In 4c, comparing against the 5.1 baseline said 0.94x, because the same 4a code measured 11.1 ms (400/s) in the 5.1 session and 6.6 ms in the 4e session: drift between sessions was larger than the Phase 4 effect.
 
 ## 6. What Phase 5 must keep stable (the as-built contracts)
-Everything Phase 4 kept from Phase 3 (`phase3-summary.md` section 6): C15 (`X-Request-Id` on every HTTP response), the layering (libraries only in `src/adapters/`, `server.js` the only composition root, `createApp(deps)`), the identity model (WorkOS proves identity, our opaque `sid` session authorizes; logout revokes at once and closes the session's sockets), the fake WorkOS as the identity test double. Plus, as built in Phase 4:
+Everything Phase 4 kept from Phase 3 (`phase3-summary.md` section 6): C15 (`X-Request-Id` on every HTTP response), the layering (libraries only in `src/infrastructure/adapters/`, `server.js` the only composition root, `createApp(deps)`; since SRC-D1 also: `src/infrastructure/` imports nothing from `src/web/` or `src/domain/`), the identity model (WorkOS proves identity, our opaque `sid` session authorizes; logout revokes at once and closes the session's sockets), the fake WorkOS as the identity test double. Plus, as built in Phase 4:
 
 **Document shape** unchanged: `{ id, title, content, version, createdAt, updatedAt }` (`ownerId` not exposed); the list shape unchanged.
 

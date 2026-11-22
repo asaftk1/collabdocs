@@ -1,9 +1,9 @@
-// Contract of SessionRepository (src/ports/storage.js); see documents.contract.js for how it runs.
+// Contract of SessionRepository (src/infrastructure/ports/storage.js); see documents.contract.js for how it runs.
 // Expiry boundaries use maxAgeSeconds 0 and negative values, so no case has to wait on the real clock.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { StorageUnavailableError } = require('../../src/errors');
+const { StorageUnavailableError } = require('../../src/infrastructure/errors');
 
 const newHash = () => crypto.randomBytes(32).toString('hex');
 

@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { ValidationError, UnauthenticatedError } = require('../../errors');
+const { ValidationError, UnauthenticatedError } = require('../../../infrastructure/errors');
 const { route } = require('../middleware/error-mapper');
 const { requireJson } = require('../middleware/require-json');
 const { readCookie, readToken, sha256 } = require('../middleware/session');
@@ -10,8 +10,8 @@ const { readCookie, readToken, sha256 } = require('../middleware/session');
 // code; the code is exchanged server to server; then OUR session is created exactly as before.
 // WorkOS tokens are never used to authorize our requests.
 //
-// Storage goes through the repositories (src/ports/storage.js); the provider through IdentityProvider
-// (src/ports/identity.js). The flow and the rules stay here: the state cookie, the return path, the email
+// Storage goes through the repositories (src/infrastructure/ports/storage.js); the provider through IdentityProvider
+// (src/infrastructure/ports/identity.js). The flow and the rules stay here: the state cookie, the return path, the email
 // rule, mapping users by provider id (L3), creating OUR session, every redirect outcome, the login result
 // and the provider wait time for the NFR1 metric (P2-E2), and the log lines (with the request ID).
 

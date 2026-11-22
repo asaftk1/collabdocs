@@ -1,11 +1,11 @@
 // Phase 4 AC1, NFR1, NFR2 (P4-D7a 7a-2 to 7a-4): the domain layer imports nothing from outside src/domain/
 // and uses no global that reaches the clock, randomness, the environment or I/O.
 //   (1) the second import rule: a domain file requires only relative paths that stay inside src/domain/
-//       (no libraries, no node: built-ins, not src/errors.js, src/ports/, src/log.js or src/ids.js);
+//       (no libraries, no node: built-ins, not src/infrastructure/errors.js, src/infrastructure/ports/, src/infrastructure/log.js or src/web/ids.js);
 //   (2) the banned globals (7a-3, plus crypto, performance, setImmediate, queueMicrotask by the 2026-11-19 amendment);
 //   (3) a self-check that the scan really reads the six domain files and that its patterns catch a planted
 //       violation (it is not passing because it reads nothing);
-//   (4) AC3 text check: the code in src/http/ (4c) and src/realtime/ (4d) contains no ownerId /
+//   (4) AC3 text check: the code in src/web/http/ (4c) and src/web/realtime/ (4d) contains no ownerId /
 //       owner_id and no access level name (phase4-plan.md section 8.1, point B). A heuristic: the real
 //       proof of AC3 is the API test of the P4-D3 rights table (tests/api/sharing-rights.test.js).
 // Limit (as in Phase 3): the scan reads code text with comments removed. A require with a computed name,
@@ -81,9 +81,9 @@ function listJs(dir) {
 }
 const permissionWords = /\bowner_?id\b|\bowner_id\b|\b(owner|editor|viewer)\b/i;
 
-test('(4) AC3: src/http/ and src/realtime/ hold no permission rule (no owner field, no level name)', () => {
-  const httpFiles = [...listJs('src/http'), ...listJs('src/realtime')];
-  assert.ok(httpFiles.length >= 9 && httpFiles.includes('src/realtime/handlers.js'), 'files scanned: ' + httpFiles.length);
+test('(4) AC3: src/web/http/ and src/web/realtime/ hold no permission rule (no owner field, no level name)', () => {
+  const httpFiles = [...listJs('src/web/http'), ...listJs('src/web/realtime')];
+  assert.ok(httpFiles.length >= 9 && httpFiles.includes('src/web/realtime/handlers.js'), 'files scanned: ' + httpFiles.length);
   assert.ok(permissionWords.test('x.ownerId') && permissionWords.test("'viewer'") && !permissionWords.test('owners'), 'the pattern works');
   const found = httpFiles.filter((rel) => permissionWords.test(stripComments(fs.readFileSync(path.join(root, rel), 'utf8'))));
   assert.deepEqual(found, []);

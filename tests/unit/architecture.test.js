@@ -1,10 +1,10 @@
 // Phase 3 AC1, AC5 and AC2 ("not duplicated"), checked on the source (P3-D1, P3-D6, P3-D3).
 //   AC1: no off-the-shelf library is imported by a route handler: libraries are imported only in
-//        src/adapters/ (and Express, the web layer itself, only in src/app.js; P3-D1).
+//        src/infrastructure/adapters/ (and Express, the web layer itself, only in src/web/app.js; P3-D1).
 //   AC5: each library has exactly one import site, so a technology swap touches one file; fetch (the
-//        WorkOS API, P2-S10 L1) is called only in src/adapters/workos.js.
+//        WorkOS API, P2-S10 L1) is called only in src/infrastructure/adapters/workos.js.
 //   AC2: route handlers do not log, do not write error statuses and do not catch around awaited calls:
-//        that is the error mapper's job (src/http/middleware/error-mapper.js).
+//        that is the error mapper's job (src/web/http/middleware/error-mapper.js).
 // Scope: server.js and src/**. scripts/ is a separate one-shot process with its own pg import (P3-D1).
 //
 // Limit of the scan (recorded in the Phase 3 documentation): it reads literal require('name') calls and
@@ -20,14 +20,14 @@ const root = path.join(__dirname, '..', '..');
 
 // Where each library may be imported, and nowhere else (one site each).
 const importSite = {
-  pg: 'src/adapters/postgres.js',
-  'socket.io': 'src/adapters/socketio.js',
-  redis: 'src/adapters/redis-fanout.js',
-  '@socket.io/redis-adapter': 'src/adapters/redis-fanout.js',
-  'prom-client': 'src/adapters/prometheus.js',
-  express: 'src/app.js'
+  pg: 'src/infrastructure/adapters/postgres.js',
+  'socket.io': 'src/infrastructure/adapters/socketio.js',
+  redis: 'src/infrastructure/adapters/redis-fanout.js',
+  '@socket.io/redis-adapter': 'src/infrastructure/adapters/redis-fanout.js',
+  'prom-client': 'src/infrastructure/adapters/prometheus.js',
+  express: 'src/web/app.js'
 };
-const fetchSite = 'src/adapters/workos.js';
+const fetchSite = 'src/infrastructure/adapters/workos.js';
 
 function listJs(dir) {
   return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
@@ -49,12 +49,12 @@ const libraries = (rel) => requiresOf(rel).filter((name) => !name.startsWith('.'
 
 test('the scan sees the code (it is not passing because it reads nothing)', () => {
   assert.ok(files.length >= 20, 'files scanned: ' + files.length);
-  assert.deepEqual(libraries('src/adapters/postgres.js'), ['pg']);
-  assert.ok(requiresOf('server.js').includes('./src/app'));
+  assert.deepEqual(libraries('src/infrastructure/adapters/postgres.js'), ['pg']);
+  assert.ok(requiresOf('server.js').includes('./src/web/app'));
   assert.match(code(fetchSite), /\bfetch\(/);
 });
 
-test('AC1: no library outside src/adapters/ (Express only in src/app.js); server.js requires no library', () => {
+test('AC1: no library outside src/infrastructure/adapters/ (Express only in src/web/app.js); server.js requires no library', () => {
   const found = [];
   for (const rel of files) {
     for (const name of libraries(rel)) {
@@ -94,15 +94,15 @@ function tryBlocks(source) {
 }
 
 test('AC2 not duplicated: route handlers do not log, write error statuses, or catch around awaited calls', () => {
-  const routes = listJs('src/http/routes');
+  const routes = listJs('src/web/http/routes');
   assert.ok(routes.length >= 3);
   for (const rel of routes) {
     const source = code(rel);
-    assert.doesNotMatch(source, /\bconsole\./, rel + ': logging goes through src/log.js');
+    assert.doesNotMatch(source, /\bconsole\./, rel + ': logging goes through src/infrastructure/log.js');
     const errorStatuses = [...source.matchAll(/\.status\(\s*([45]\d\d)\s*\)/g)].map((m) => m[1]);
     // The one listed exception (P3-D3): /healthz races the storage ping against 1 s and answers its own
     // 503 body, outside the error mapper. Every other route leaves both to the mapper.
-    const healthz = rel === 'src/http/routes/ops.js';
+    const healthz = rel === 'src/web/http/routes/ops.js';
     assert.deepEqual(errorStatuses, healthz ? ['503'] : [], rel + ': error statuses come from typed errors and the error mapper');
     const awaitedTries = tryBlocks(source).filter((block) => /\bawait\b/.test(block));
     assert.equal(awaitedTries.length, healthz ? 1 : 0, rel + ': no try/catch around an awaited (storage or provider) call');

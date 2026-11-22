@@ -1,5 +1,5 @@
-const { AppError, NotFoundError, ConflictError, StorageUnavailableError } = require('../../errors');
-const { DomainError } = require('../../domain/errors');
+const { AppError, NotFoundError, ConflictError, StorageUnavailableError } = require('../../../infrastructure/errors');
+const { DomainError } = require('../../../domain/errors');
 
 // Unexpected errors keep the two Phase 2 paths (P3-D3, 3b-A):
 // 1. route(): an unknown rejection inside an async route handler is storage trouble -> StorageUnavailableError

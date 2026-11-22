@@ -9,7 +9,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { Client } = require('pg');
-const { createPostgresStorage } = require('../../src/adapters/postgres');
+const { createPostgresStorage } = require('../../src/infrastructure/adapters/postgres');
 
 const connectionString = process.env.DATABASE_URL;
 const storage = createPostgresStorage({ connectionString, onIdleError: (err) => console.error(err.message) });

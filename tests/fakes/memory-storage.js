@@ -1,5 +1,5 @@
-// In-memory implementation of the storage interfaces (src/ports/storage.js), for unit tests only
-// (P3-D4; never shipped: .dockerignore excludes tests/). It must behave like src/adapters/postgres.js;
+// In-memory implementation of the storage interfaces (src/infrastructure/ports/storage.js), for unit tests only
+// (P3-D4; never shipped: .dockerignore excludes tests/). It must behave like src/infrastructure/adapters/postgres.js;
 // the shared contract files in tests/contract/ check that it does.
 //
 // - Check and write happen with no await in between, so a conditional write is as atomic as the SQL one.
@@ -14,7 +14,7 @@
 //   migration 005 (proven in tests/unit/domain-values.test.js), and length is counted in code points.
 //   changeAccess loads, calls decide and writes with no await in between, so it is as serialized as the
 //   row lock. Every stored time is the `now` the caller passes (createdAt <= updatedAt, point 6).
-const { StorageUnavailableError } = require('../../src/errors');
+const { StorageUnavailableError } = require('../../src/infrastructure/errors');
 
 const maxInteger = 2147483647;
 

@@ -12,7 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** **Updated 2026-11-22 for the UI look side task (between Phase 4 and Phase 5), approved by the Software Architect: one node, `app.css`.** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. At the end of Phase 4 it parsed and rendered with Mermaid 10.9.1 (34 nodes, 45 edges; the Phase 4 target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`). With `app.css` it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).
+**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** **Updated 2026-11-22 for the UI look side task (between Phase 4 and Phase 5), approved by the Software Architect: one node, `app.css`.** **Updated 2026-11-22 for the source-tree side task (SRC-D1), approved by the Software Architect: the subgraph titles carry the new paths (`src/web/`, `src/infrastructure/ports/`, `src/infrastructure/adapters/`); no node or edge changed; it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. At the end of Phase 4 it parsed and rendered with Mermaid 10.9.1 (34 nodes, 45 edges; the Phase 4 target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`). With `app.css` it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).
 
 ```mermaid
 flowchart TB
@@ -39,7 +39,7 @@ flowchart TB
 
   subgraph APP["Application: app1 + app2 (same image, Node 22, stateless)"]
     root["server.js: composition root<br/>builds adapters, createApp(deps)<br/>60 s sweep timer"]
-    subgraph WEB["Web layer: src/app.js, src/http, src/realtime"]
+    subgraph WEB["Web layer: src/web (app.js, http, realtime)"]
       mw["Middleware pipeline 1-6<br/>6 error mapper: + DomainError code<br/>to 404 / 403 / 400 / 409 / 503 / 500"]
       routes["Route handlers: load, build Document,<br/>ask the domain, write (no permission rule)<br/>+ access, access/me, revisions, restore"]
       rth["Real-time handlers<br/>join asks the domain, edit right stored<br/>Viewer edits dropped<br/>sweep: sessions + access (one lookup)"]
@@ -49,12 +49,12 @@ flowchart TB
       ragg["Revision aggregate<br/>append-only, (document, number)"]
       dvo["Title, AccessLevel (value objects)<br/>7 domain events (pullEvents, not consumed)<br/>DomainError (13 codes)"]
     end
-    subgraph PORTS["Abstraction layer: src/ports (plain data)"]
+    subgraph PORTS["Abstraction layer: src/infrastructure/ports (plain data)"]
       repo["Document / Revision / Session / User<br/>repositories: load, saveContent,<br/>changeAccess, listForUser, levelsFor, ..."]
       gw["RealtimeGateway<br/>+ disconnectFromDoc"]
       idp["IdentityProvider"]
     end
-    subgraph ADP["Adapters: src/adapters (the only library imports)"]
+    subgraph ADP["Adapters: src/infrastructure/adapters (the only library imports)"]
       pga["postgres.js<br/>pg Pool, max 20 per replica<br/>one-statement save (CTE)<br/>grant changes: FOR UPDATE"]
       sio["socketio.js<br/>rooms per document, document + user,<br/>and session; lower-case document ids"]
       rfo["redis-fanout.js<br/>soft dependency"]
@@ -151,8 +151,8 @@ flowchart TB
 **Legend:**
 - Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, **red new in Phase 4**. **Red dashed border on an earlier fill = changed in Phase 4** (what changed is the "+" line in the node).
 - **Yellow = the UI look side task** (2026-11-22): `public/app.css`, the one shared stylesheet (UI-D1, UI-D2). No arrows: every page links it, and five "uses" arrows would add only clutter.
-- Dotted arrows "implemented by" = an interface (`src/ports/`) and its production adapter (`src/adapters/`, P3-D2). Solid arrows = calls or protocols.
-- The domain is called by the web layer only (routes, real-time handlers, and the error mapper for `DomainError` codes); ports and adapters never import it (P4-D7a, P4-D7b 7b-1). Handlers never pull domain events (P4-D6 6d); only the domain unit tests do.
+- Dotted arrows "implemented by" = an interface (`src/infrastructure/ports/`) and its production adapter (`src/infrastructure/adapters/`, P3-D2). Solid arrows = calls or protocols.
+- The domain is called by the web layer only (routes, real-time handlers, and the error mapper for `DomainError` codes); ports and adapters never import it (P4-D7a, P4-D7b 7b-1; since 2026-11-22 checked by `tests/unit/layer-rules.test.js`, SRC-D1). Handlers never pull domain events (P4-D6 6d); only the domain unit tests do.
 - `index.html` is drawn unchanged: its code did not change; the list it shows now includes shared documents because `GET /api/docs` does (P4-D7c 7c-1).
 - **Differences from the approved Phase 4 target (`phase4-plan.md` section 6), all approved during the sub-phases:**
   - Domain API: `Document.create({ id, title, creatorId, now })` and a read-only `toRecord()`, so `src/http/` never names the owner field (4c review A).
@@ -163,7 +163,7 @@ flowchart TB
   - Client: R9 asks `access/me` after the Phase 2 load steps and before joining (frozen draft test); `history.html` restores with the version it read when opened (P4-D4 4b; 4d review 3).
   - Error handling: a join on a stored row that breaks an invariant answers `not_found` (kind `invariant`); `app_errors_total{kind="invariant"}` appears on its first occurrence only (4c point 4).
   - nginx: the share limit also covers the `/_replica` paths.
-- Not shown (as before): in-memory implementations, contract tests, test helpers and guards (`tests/`, never shipped); cross-cutting `src/errors.js`, `src/log.js`, `src/ids.js`; `scripts/init-schema.js`; the `/_replica` test paths; `tests/compose.test.yml`.
+- Not shown (as before): in-memory implementations, contract tests, test helpers and guards (`tests/`, never shipped); cross-cutting `src/infrastructure/errors.js`, `src/infrastructure/log.js`, `src/web/ids.js`; `scripts/init-schema.js`; the `/_replica` test paths; `tests/compose.test.yml`.
 
 ---
 
@@ -2240,6 +2240,7 @@ flowchart TB
   - **A database-free local run or demo is wanted:** the in-memory implementations move into `src/adapters/memory/` (option 6B), at the cost of test code, including the fault switch, shipping in the image.
   - **The tree feels heavier than the code** (many folders with one small file each): merge folders.
 - **As built (3a-3d):** the layout as approved, plus: `src/ids.js` (`uuidPattern`, shared by the docs routes and the real-time handlers; approved in 3d, P3-S4), `src/ports/storage.js`, `realtime.js`, `identity.js` (JSDoc only), `src/realtime/handlers.js`; tests in `tests/unit/`, `tests/contract/`, `tests/fakes/`, plus the Docker contract run `tests/stack/contracts.test.js`. The `Dockerfile` copies `src/`; `.dockerignore` keeps `tests/` out of the image. `src/http/routes/` contains `docs.js`, `auth.js`, `ops.js`; `src/http/middleware/` contains `request-context.js`, `access-log.js`, `session.js`, `require-json.js`, `error-mapper.js`.
+- **Amendment (2026-11-22, approved by the Software Architect):** the `src/` folders are regrouped by layer: `src/infrastructure/` (`ports/`, `adapters/`, `errors.js`, `log.js`) and `src/web/` (`app.js`, `http/`, `realtime/`, `ids.js`), beside the unchanged `src/domain/`. The paths in this decision's table are the Phase 3 paths, kept as history. The current layout and its reasons: **SRC-D1** (section "Side task: source tree by layer"). This answers the first "Revisit when" above ("Phase 4 adds a domain layer ... the tree is updated").
 
 ## P3-S1. Sub-phase 3a implementation choices
 
@@ -3005,3 +3006,44 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - Never: advantage: simplest; disadvantage: rules out a cheap improvement.
 - **Tradeoff:** dark mode this round.
 - **Revisit when:** a user asks for it, or a Phase 5 item touches the client.
+
+---
+
+# Side task: source tree by layer (between Phase 4 and Phase 5)
+
+**Context.** A structure-only task on `src/`, done after the UI look side task and before Phase 5 starts. The architect asked for a folder tree that shows the layers built in the course phases (Platform, Generic infrastructure, Domain). It changes no route, contract (C1-C15, the document shape, the auth status order, R1-R9, socket messages, metrics), image behaviour or deploy file; only module paths inside `src/` and the tests that name them. Analysis and options: `restructure-plan.md`.
+
+## SRC-D1. Source tree grouped by layer (amends P3-D6)
+
+**Affects:** P3-D6 (module layout), P3-D1 (the library import rule), P4-D7a (the domain import rule), P4-D7d 7d-1 and 7d-2 (the test guards), the stability list (`phase4-summary.md` section 6). **Status:** final (Option 2 and its four sub-choices approved by the Software Architect, 2026-11-22).
+
+- **Choice:**
+  - `src/` is grouped by layer: `src/domain/` (unchanged); `src/infrastructure/` with `ports/`, `adapters/`, `errors.js`, `log.js` (Generic infrastructure: the Phase 3 abstraction over the Phase 2 off-the-shelf capabilities); `src/web/` with `app.js`, `http/`, `realtime/`, `ids.js`, a fourth folder of its own (not under infrastructure).
+  - The Platform layer is the root deploy folders, which stay where they are: `Dockerfile`, `docker-compose.yml`, `nginx/`, `db/`, `scripts/`, `monitoring/`. `server.js` (composition root), `public/` (presentation), `tests/` (still grouped by test type) and every `*.md` file stay at the root.
+  - A third import rule, checked by a new test `tests/unit/layer-rules.test.js`: `src/infrastructure/` imports nothing from `src/web/` or `src/domain/`. The unit count floor rises by 1.
+  - Every move is a `git mv`. Each Phase 3 test file that names a moved path changes paths only, with an allow-list entry in `tests/unit/phase3-tests-unchanged.test.js` ("path-only change after src/ restructure by layer, claim unchanged").
+- **Why:**
+  - The tree shows the layers of the diagram (the course's emphasis on SW layers), as P3-D6's first "Revisit when" asked once Phase 4 added a domain layer.
+  - The typed errors move out of the web layer, so an adapter no longer depends on it: `src/infrastructure/adapters/postgres.js` requires `../errors`, now a sibling inside infrastructure. The new rule turns "ports and adapters never import the domain" (P4-D7a, P4-D7b 7b-1) from a claim into a test.
+  - **AC7 is kept:** no frozen Phase 1-2 test requires anything under `src/`. The paths those tests pin (`server.js`, `public/`, `scripts/backup.sh`, `scripts/workos-hash.js`, `monitoring/`, `docker-compose.yml`, `README.md`, `architecture-decisions.md`) do not move, so `296990d` still proves them unchanged and no 7d-1 decision is needed.
+  - The image is unchanged: the `Dockerfile` copies all of `src/`.
+  - `src/web/` stays its own folder because it is the layer that calls the domain, and Phase 5 use cases will sit between them; the ports sit with the adapters because both are the abstraction over off-the-shelf capabilities.
+  - Timing: now, before the Phase 5 test baseline, so the next baseline already holds the new paths.
+- **Considered:**
+  - **Map only, no move.** Advantages: zero risk, no test touched. Disadvantages: the layers show only in the documents, not in the tree.
+  - **`src/` by layer (chosen).** Advantages: layers visible in the tree; no frozen Phase 1-2 file and no deploy file touched; the image is unchanged. Disadvantages: 13 Phase 3 test files change paths with allow-list entries; the Platform layer is several root folders.
+  - **Three top-level folders including the deploy files.** Advantages: matches the request literally at the root. Disadvantages: changes at least 9 frozen Phase 1-2 tests (each its own 7d-1 decision, ending the "unchanged since 296990d" proof), the `Dockerfile`, Compose volumes and the README deploy block; `docker-compose.yml` cannot really leave the root.
+  - **npm workspaces.** Advantages: package dependencies enforce the boundaries. Disadvantages: a multi-package image and lockfile, the frozen `package.json` scripts, far more structure than one small app needs.
+  - Sub-choices: `src/web/` as a fourth folder (chosen) vs under `src/infrastructure/` as a driving adapter; ports in `src/infrastructure/ports/` (chosen) vs a separate `src/abstraction/`; the layer-rules test now (chosen) vs left to Phase 5.
+- **Tradeoff:** Given up:
+  1. **One Platform folder.** The Platform layer is several root folders, because frozen tests and the operator's `docker compose` commands pin them.
+  2. **Exactly three groups.** A fourth group (`src/web/`) exists beside the three requested.
+  3. **Phase 3 tests as written.** 13 Phase 3 test files change (paths only), and the allow-list grows; five Phase 3 test files still name the old paths in comments, because editing a comment would also need an allow-list entry.
+  4. **The old wording of the layering rule.** "Libraries only in `src/adapters/`" becomes "libraries only in `src/infrastructure/adapters/`"; older documents keep the Phase 3 paths as history.
+  5. **One file for the import rules.** The rules now live in three test files (`architecture.test.js`, `domain-boundary.test.js`, `layer-rules.test.js`).
+- **Revisit when:**
+  - the frozen Phase 1-2 tests are retired or re-baselined: then one top-level `platform/` folder becomes possible;
+  - Phase 5 adds `src/application/` (use cases): add its rule, and merge the import rules into one test file (P4-D7a's "Revisit when");
+  - the project moves to TypeScript or to workspaces;
+  - a folder ends up holding one small file: merge it.
+- **As built (2026-11-22):** 21 files moved with `git mv` (`src/domain/` unchanged); requires changed in `server.js` and 6 files of `src/web/`; path comments in `src/` updated. Tests: 13 Phase 3 files (path-only, allow-listed), 3 Phase 4 files (`domain-boundary.test.js` check (4) now scans `src/web/http/` and `src/web/realtime/`, the same files as before; `metrics-phase4.test.js`; `postgres-lock.run.js`), the allow-list, the new `layer-rules.test.js`, unit floor 145 -> 146. Mutation checks (6, all caught): a library in a web file fails `architecture.test.js`; a level name in `src/web/http/routes/docs.js` fails check (4); an empty and a missing `src/web/realtime/` each fail check (4); an adapter requiring `src/web/` and `errors.js` requiring `src/domain/` each fail `layer-rules.test.js`.

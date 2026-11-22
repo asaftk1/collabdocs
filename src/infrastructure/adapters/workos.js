@@ -1,5 +1,5 @@
 // Identity provider adapter for WorkOS AuthKit (P3-D2, 2A-I; P2-E1, P2-S10 L1: plain fetch, no SDK).
-// Implements IdentityProvider (src/ports/identity.js). The only file of the app that calls fetch (AC1).
+// Implements IdentityProvider (src/infrastructure/ports/identity.js). The only file of the app that calls fetch (AC1).
 // It knows the WorkOS URLs, the API key and client id, the provider names, the response shapes and the
 // access-token claim; it knows nothing about our sessions, users or cookies. It writes no log line and never
 // touches the request or response: failures come back as results (with a cause the handler logs).

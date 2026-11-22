@@ -1,10 +1,10 @@
 const crypto = require('node:crypto');
-const { AppError, ValidationError, NotFoundError, ConflictError } = require('../../errors');
+const { AppError, ValidationError, NotFoundError, ConflictError } = require('../../../infrastructure/errors');
 const { route } = require('../middleware/error-mapper');
 const { sha256 } = require('../middleware/session');
 const { uuidPattern } = require('../../ids');
-const { Document } = require('../../domain/document');
-const { Revision } = require('../../domain/revision');
+const { Document } = require('../../../domain/document');
+const { Revision } = require('../../../domain/revision');
 
 // Document routes (C1-C5, Phase 4 P4-D7c 7c-1, 7c-2). Every route sits behind the session check, the
 // JSON-only check and the body parser (mounted on /api/docs by createApp). The handlers hold no business

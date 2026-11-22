@@ -4,7 +4,7 @@
 // Health: 200 only if the database answers SELECT 1 within the timeout, otherwise 503 (D5, FR4).
 const healthTimeoutMs = 1000;
 
-// storage: the Storage object (src/ports/storage.js); /healthz uses its ping().
+// storage: the Storage object (src/infrastructure/ports/storage.js); /healthz uses its ping().
 function registerOpsRoutes(app, { storage, metrics, stats, instance, startedAt, now }) {
   app.get('/healthz', async (req, res) => {
     let timer;

@@ -13,12 +13,12 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //
 // deps:
 //   config   { instance, staticDir, secureCookie, publicOrigin }
-//   log      createLog(...) from src/log.js
+//   log      createLog(...) from src/infrastructure/log.js
 //   metrics  recordHttp, recordLogin, recordWorkosCall, countError, render (P3-D2 metrics API)
-//   storage  { ping(), close() } and the three repositories (src/ports/storage.js):
+//   storage  { ping(), close() } and the three repositories (src/infrastructure/ports/storage.js):
 //   documents, sessions, users
-//   realtime the RealtimeGateway (src/ports/realtime.js): "saved" and the logout disconnect
-//   identity the IdentityProvider (src/ports/identity.js): login, callback, logout URLs
+//   realtime the RealtimeGateway (src/infrastructure/ports/realtime.js): "saved" and the logout disconnect
+//   identity the IdentityProvider (src/infrastructure/ports/identity.js): login, callback, logout URLs
 //   clock    optional { now() } in milliseconds; defaults to Date.now
 //
 // Middleware pipeline (P3-D3), in this order:
