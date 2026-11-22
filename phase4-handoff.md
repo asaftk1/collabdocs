@@ -1,8 +1,8 @@
 # Phase 4 handoff (input for the implementation session)
 
-Updated 2026-11-20, at the end of sub-phase **4e** (first written at the end of the Phase 4 PLAN session; updated after each sub-phase). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **Phase 4 is done: 4a (`007fa97`), 4b (`eb7c3fc`), 4c (`c4ae91a`) and 4d (`a8518d7`) are committed; 4e is staged and committed once the architect authorizes it. The as-built diagram is approved (2026-11-20). The input for Phase 5 is `phase4-summary.md` with `architecture-decisions.md`; this file keeps the sub-phase history.**
+Updated 2026-11-22, after the two side tasks that followed Phase 4 (last sub-phase: **4e**) (first written at the end of the Phase 4 PLAN session; updated after each sub-phase). Phase 4 = the domain layer (business rules in pure domain objects, sharing, revision history, domain events). **Phase 4 is done: 4a (`007fa97`), 4b (`eb7c3fc`), 4c (`c4ae91a`), 4d (`a8518d7`) and 4e (`6bbefd6`) are committed; then the UI look side task (`6057899`) and the source-tree side task SRC-D1 (`ea2c20b`, section 11). The latest commit is `ea2c20b`, not pushed. The as-built diagram is approved (2026-11-20). The input for Phase 5 is `phase4-summary.md` with `architecture-decisions.md`; this file keeps the sub-phase history.**
 
-Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, 4b is `eb7c3fc`, 4c is `c4ae91a`, 4d is `a8518d7`, and 4e is the next commit.
+Working rules: `HowToWork.md` (read in full first; it is not committed). Git base: branch `CollabDoc`; Phase 3 ended at `d651e63`, the Phase 4 plan is `e58c5f7`, 4a is `007fa97`, 4b is `eb7c3fc`, 4c is `c4ae91a`, 4d is `a8518d7`, 4e is `6bbefd6`; then the UI look side task `6057899` and the source-tree side task SRC-D1 `ea2c20b`. The latest commit is `ea2c20b`, not pushed.
 
 ## 1. Where everything is (read in this order)
 1. **`architecture-decisions.md`, Phase 4 section** (`# Phase 4: Domain layer ...`): the ten final decisions P4-D1 to P4-D7d in the 5-field format. Dated amendment notes: P4-D4 4c and P4-D7c (from P4-D7d 7d-6, 7d-7), and **P4-D7a 7a-3** (four more banned globals, from the 4a review). These records are the source of truth; where this file and a record differ, the record wins.
@@ -54,15 +54,17 @@ Contract or interface changes beyond what the records say, and any change to a f
 ## 7. Baseline numbers
 - Full `npm test` at `d651e63`: 1185 s; per group in `phase4-plan.md` section 5. End of 4a: about 1180 s (section 3).
 - **Write p95 baseline (measured in 4a, no handler changed):** median of three runs, 60 s window: **10.0 ms at 100 writes/s (range 9.2-10.3), 11.1 ms at 400 writes/s (range 10.9-14.3)**; see `phase4-plan.md` section 5.1 for the method, the runs, the median and the range per rate (100/s and 400/s). The 4c comparison uses the same method. The handoff's earlier 6.1/7.2 ms figure did not say which rate it came from and is replaced by this baseline.
-- **Count floors** (`tests/test-counts.json`): unit 77, docs 2, api 89, load 3, stack 30; raised at the end of 4e.
+- **Count floors** (`tests/test-counts.json`): **current: unit 146, docs 2, api 99, load 3, stack 38** (history: unit 77, docs 2, api 89, load 3, stack 30 at the start of Phase 4; raised in 4e to 134/2/99/3/38; unit raised by the UI look side task to 145 and by SRC-D1 to 146).
 - Dev database (read-only count, 2026-11-19): 1 document, no title over 200.
 - Test stack: the session sweep runs every 2 s (`tests/helpers/compose.js:34`); production 60 s (`server.js:26`, scheduled at `server.js:92`).
 
 ## 8. What is next: Phase 5
 Phase 4 is finished; do not re-plan it. A fresh Phase 5 session starts from `phase4-summary.md` (section 6: what Phase 5 must keep stable; section 5: known gaps) and `architecture-decisions.md`. Open points for the start of Phase 5:
 - **P3-A revisit is due** (its trigger: the start of Phase 5, or a full run past about 25 min; the last run took 23.7 min).
-- **Freeze the Phase 4 test files at a new baseline** (the Phase 4 commit), as Phase 3 did with `d651e63`; a Phase 5 decision.
+- **Freeze the Phase 4 test files at a new baseline, at `ea2c20b` or later** (so the SRC-D1 paths are in it), as Phase 3 did with `d651e63`; then empty the Phase 3 allow-list, including the SRC-D1 path-only entries. A Phase 5 decision.
 - **Measure before/after only with paired runs in one session** (lesson from 4e, `phase4-plan.md` 5.1).
+- **Phase 5 adds `src/application/`** and merges the three import-rule tests (`architecture.test.js`, `domain-boundary.test.js`, `layer-rules.test.js`) into one file (SRC-D1 and P4-D7a "Revisit when").
+- **Input for Phase 5:** `phase4-summary.md`, `architecture-decisions.md` (including SRC-D1) and this file.
 
 ## 9. Not Phase 4 work (unless the architect says so)
 TLS and our own Google OAuth client before go-live; open risk P2-E8 (WorkOS-side deletions reach our sessions only through the README runbook); `scripts/workos-hash.js` and the historical hash-import staging check are kept until the architect decides; the known Phase 3 gaps in `phase3-summary.md` section 5 (the runner gap is now handled by P4-D7d 7d-5).
@@ -74,3 +76,14 @@ TLS and our own Google OAuth client before go-live; open risk P2-E8 (WorkOS-side
 - **As-built diagram** checked against the code at `a8518d7`, rendered with Mermaid 10.9.1 (34 nodes, 45 edges), approved 2026-11-20.
 - **Mutation checks:** 116 over Phase 4 (4a 37, 4b 33, 4c 17, 4d 29), listed in `phase4-summary.md` section 4. 4e changed no running code, so it added none.
 - **`phase4-summary.md`** written after the diagram approval (Sequential Pipeline).
+
+## 11. Side tasks after Phase 4
+- **UI look and design standards (`6057899`, UI-D1 to UI-D4):** one shared stylesheet `public/app.css` with design tokens, linked by every page, and the rules in `design-standards.md`; visual only (no route, API call, client rule or banner meaning changed), plus a save-status text in `doc.html`, error/success styling of `#message`, input labels, and the guard test `tests/unit/ui-standards.test.js`.
+- **Source tree grouped by layer (`ea2c20b`, SRC-D1, amends P3-D6):**
+  - New `src/` layout: `src/domain/` (unchanged), `src/infrastructure/` (`ports/`, `adapters/`, `errors.js`, `log.js`), `src/web/` (`app.js`, `http/`, `realtime/`, `ids.js`); the Platform layer stays as the root deploy folders; `server.js`, `public/`, `tests/` and the docs stay at the root.
+  - New `tests/unit/layer-rules.test.js`: `src/infrastructure/` imports nothing from `src/web/` or `src/domain/`.
+  - 13 Phase 3 tests changed paths only, each with an allow-list entry in `phase3-tests-unchanged.test.js`; no frozen Phase 1-2 file changed.
+  - 6 mutation checks, all caught.
+  - Full suite (`DEPLOY_SOURCE=worktree npm test`, exit 0): 288 tests in about 1419 s (23.7 min): unit 0.7 s, docs 0.1 s, api 72.1 s, load 348.8 s, stack 975.3 s.
+  - The clean-checkout and clone-mode deploy tests pass on `ea2c20b`.
+  - On purpose: 5 Phase 3 test files still name the old paths in comments (editing them would need allow-list entries).
