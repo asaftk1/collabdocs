@@ -3386,6 +3386,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - two allow-listed Phase 3 files change (`test-app.js`, `public-collision.test.js`), and one frozen Phase 3 test file is deleted with its claims moved, not dropped;
   - the scans still see only literal `require` calls (computed requires and dynamic imports are left to review).
 - **Revisit when:** a resource file passes about 300 lines or a use case needs its own collaborators (split as in L1); a second entry point appears (it gets its own composition root); the project moves to ES modules or TypeScript (replace the scans, for example with a dependency checker); the web layer needs another domain file; the application layer needs another built-in.
+- **Amendment (2026-11-22, approved by the Software Architect in 5a): the web rule starts with a ratchet list.** On the Phase 4 code `src/web/` still imports four domain files (`routes/docs.js` -> `document`, `revision`; `realtime/handlers.js` -> `document`, `access-level`), which go away only in 5c and 5d, while 5a must pass on that code. `tests/unit/layers.test.js` lists exactly these four imports; any other domain import in `src/web/` fails from 5a on, and each listed entry must still exist (a stale entry fails too), so it is deleted when its import is removed. **5d ends with an empty list.** Mutation check 5 uses `routes/auth.js` (which imports no domain file), and an extra check removes a listed import and sees the stale entry fail. Mutation check 11 (an empty `src/application/` fails the self-check) cannot run before the folder exists; it moves to 5d, where the self-check starts requiring the application files.
 
 ## P5-D6. Freezing the Phase 4 test files
 
@@ -3414,6 +3415,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - Merging the Phase 1-2 guard into the new one: one guard file, but it would change a file frozen with no exceptions.
 - **Tradeoff:** an allow-list of two modified files during Phase 5; two guard files (Phase 1-2, Phase 4) instead of one.
 - **Revisit when:** Phase 6 starts (re-baseline at the last Phase 5 commit); a Phase 5 sub-phase must change another prior test file (a new decision).
+- **Amendment (2026-11-22, approved by the Software Architect in the 5a review): the 5a characterization files are pinned by content hash.** The guard holds a second list, `pinned`: `tests/unit/golden-shapes.test.js` and `tests/unit/key-pins.test.js`, each with its sha256; any change to either fails the guard. **Reason:** the P5-D2 characterization tests are the proof that the move changed no byte, but they did not exist at `91fe0fd`, so the byte check alone does not cover them; a later sub-phase could edit the proof together with the code. **Effect:** a sixth guard check and a sixth mutation check (edit a golden test, the guard fails). Changing a pinned file needs a new decision, like any other frozen file; the list is re-baselined with the rest at the start of Phase 6.
 
 ## P5-D7. P3-A revisit (suite speed)
 
