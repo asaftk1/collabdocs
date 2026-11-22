@@ -4,23 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CollabDocs</title>
-  <style>
-    body { font-family: sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
-    form { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
-    input { flex: 1; padding: 0.4rem; }
-    ul { list-style: none; padding: 0; }
-    li { padding: 0.4rem 0; border-bottom: 1px solid #ddd; }
-    small { color: #777; margin-left: 0.5rem; }
-  </style>
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <main class="page">
   <h1>CollabDocs</h1>
-  <p id="account"><span id="who"></span> <button type="button" id="logout">Log out</button></p>
-  <form id="createForm">
-    <input id="title" placeholder="New document title" required>
+  <p id="account" class="account"><span id="who"></span> <button type="button" id="logout">Log out</button></p>
+  <form id="createForm" class="form-row">
+    <input id="title" placeholder="New document title" aria-label="New document title" required>
     <button type="submit">Create</button>
   </form>
-  <ul id="docList"></ul>
+  <h2>Documents</h2>
+  <ul id="docList" class="list"></ul>
+  </main>
 
   <script>
     const docList = document.getElementById('docList');

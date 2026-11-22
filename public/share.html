@@ -4,34 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Share - CollabDocs</title>
-  <style>
-    body { font-family: sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
-    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
-    td, th { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid #ddd; }
-    #message { min-height: 1.2rem; }
-  </style>
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <main class="page">
   <!-- Phase 4 (P4-D7c 7c-8): the owner's access list. Only the owner may open it; the server decides. -->
-  <p><a id="back" href="/">&larr; Back to the document</a></p>
+  <p class="topbar"><a id="back" href="/">&larr; Back to the document</a></p>
   <h1>Who has access</h1>
   <p id="message" role="status"></p>
-  <table><tbody id="list"></tbody></table>
-  <form id="grant">
-    <label>Email <input id="email" type="email" required></label>
-    <label>Access
+  <table class="table">
+    <thead><tr><th scope="col">Person</th><th scope="col">Access</th><th scope="col">Action</th></tr></thead>
+    <tbody id="list"></tbody>
+  </table>
+  <p class="empty-hint">Only you have access so far.</p>
+  <h2>Share with someone</h2>
+  <form id="grant" class="form-row">
+    <label class="field">Email <input id="email" type="email" required></label>
+    <label class="field field-auto">Access
       <select id="level"><option value="editor">Can edit</option><option value="viewer">Can view</option></select>
     </label>
     <button type="submit">Share</button>
   </form>
+  </main>
   <script>
     const id = new URLSearchParams(location.search).get('id');
     const path = '/api/docs/' + encodeURIComponent(id) + '/access';
     const $ = (name) => document.getElementById(name);
     $('back').href = '/doc.html?id=' + encodeURIComponent(id);
 
-    function say(text) {
+    // kind 'error' or 'success' only colours the line (UI look side task, change (b)).
+    function say(text, kind) {
       $('message').textContent = text;
+      $('message').className = kind || '';
     }
 
     // One answer handler for every call: 401 -> login, an error body -> its text.
@@ -44,7 +48,7 @@
           body: body ? JSON.stringify(body) : undefined
         });
       } catch (err) {
-        say('Network error; try again.');
+        say('Network error; try again.', 'error');
         return null;
       }
       if (res.status === 401) {
@@ -53,7 +57,7 @@
       }
       const data = res.status === 204 ? null : await res.json().catch(() => null);
       if (!res.ok) {
-        say(res.status === 403 ? 'Only the owner can manage access.' : res.status === 429 ? 'Too many attempts; wait a minute.' : (data && data.error) || 'Failed (' + res.status + ')');
+        say(res.status === 403 ? 'Only the owner can manage access.' : res.status === 429 ? 'Too many attempts; wait a minute.' : (data && data.error) || 'Failed (' + res.status + ')', 'error');
         return null;
       }
       return { data };
@@ -77,15 +81,17 @@
           select.appendChild(option);
         }
         select.value = grant.level;
+        select.ariaLabel = 'Access for ' + grant.email; // the aria-label attribute; a label on every input (UI look side task)
         select.addEventListener('change', () => share(grant.email, select.value));
         level.appendChild(select);
         const remove = document.createElement('td');
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Remove';
+        button.ariaLabel = 'Remove ' + grant.email;
         button.addEventListener('click', async () => {
           if (await call('DELETE', path + '/' + encodeURIComponent(grant.userId))) {
-            say('Removed ' + grant.email + '.');
+            say('Removed ' + grant.email + '.', 'success');
             await load();
           }
         });
@@ -100,7 +106,7 @@
     async function share(email, level) {
       const result = await call('PUT', path, { email, level });
       if (result) {
-        say('Shared with ' + result.data.email + '.');
+        say('Shared with ' + result.data.email + '.', 'success');
         await load();
       }
     }

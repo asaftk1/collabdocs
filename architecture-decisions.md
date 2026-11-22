@@ -12,7 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. Parses and renders with Mermaid 10.9.1 (34 nodes, 45 edges; the target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`).
+**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** **Updated 2026-11-22 for the UI look side task (between Phase 4 and Phase 5), approved by the Software Architect: one node, `app.css`.** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. At the end of Phase 4 it parsed and rendered with Mermaid 10.9.1 (34 nodes, 45 edges; the Phase 4 target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`). With `app.css` it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).
 
 ```mermaid
 flowchart TB
@@ -25,6 +25,7 @@ flowchart TB
     doc["doc.html<br/>editor, 1 s autosave, rules R1-R6<br/>+ R6b re-read on restored: true<br/>+ R7 403 / R8 404 banners, text kept<br/>+ R9 Viewer read-only via access/me"]
     share["share.html<br/>owner: access list, grant,<br/>change level, remove"]
     hist["history.html<br/>Owner, Editor: revisions,<br/>view, restore (version seen)"]
+    css["app.css<br/>design tokens, shared components<br/>linked by every page<br/>(rules: design-standards.md)"]
   end
 
   subgraph EXT["External identity (SaaS, HTTPS)"]
@@ -133,11 +134,13 @@ flowchart TB
   classDef p1c fill:#e6f4ea,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
   classDef p2ec fill:#efe4fb,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
   classDef p3c fill:#d9f2ef,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  classDef ui fill:#fff5d6,stroke:#a36a00,stroke-width:3px,color:#000
   class idx p0
   class login,redis,prom,am,graf,operator p2
   class workos,google p2e
   class backup,dumps p1
   class wos,idp,rfo p3
+  class css ui
   class share,hist,dagg,ragg,dvo p4
   class doc p0c
   class nginx,pg,schema p1c
@@ -147,6 +150,7 @@ flowchart TB
 
 **Legend:**
 - Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, **red new in Phase 4**. **Red dashed border on an earlier fill = changed in Phase 4** (what changed is the "+" line in the node).
+- **Yellow = the UI look side task** (2026-11-22): `public/app.css`, the one shared stylesheet (UI-D1, UI-D2). No arrows: every page links it, and five "uses" arrows would add only clutter.
 - Dotted arrows "implemented by" = an interface (`src/ports/`) and its production adapter (`src/adapters/`, P3-D2). Solid arrows = calls or protocols.
 - The domain is called by the web layer only (routes, real-time handlers, and the error mapper for `DomainError` codes); ports and adapters never import it (P4-D7a, P4-D7b 7b-1). Handlers never pull domain events (P4-D6 6d); only the domain unit tests do.
 - `index.html` is drawn unchanged: its code did not change; the list it shows now includes shared documents because `GET /api/docs` does (P4-D7c 7c-1).
@@ -2939,3 +2943,65 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - the frozen Phase 1-2 tests are retired or re-baselined: R6b and R9 can be widened back (re-read on any unknown hash, refresh after every rejoin);
   - the full run passes 20 minutes: bring P3-A back with the per-group table;
   - a group's count drops without a reason, or the floors become a routine edit: review the runner change behind it.
+
+---
+
+# UI look and design standards (side task between Phase 4 and Phase 5)
+
+**Context.** A visual-only task on the presentation layer (the five pages in `public/`), done after Phase 4 and before Phase 5 starts. It changes no route, API call, socket message, autosave timing, client rule R1-R9 or banner meaning, and nothing in `src/`, `server.js`, `db/` or `nginx/`. The audit (2026-11-20) found five separate inline `<style>` blocks with three page widths (360, 640, 800 px), browser-default controls, a list date colour of 4.48:1 (below WCAG 2.1 AA), a Viewer page that looks editable, R7/R8 banners styled as a mild warning, no save status, and inputs without labels. The rules every page must follow are in `design-standards.md`. Requirements referenced: the task's hard constraints (visual only; keep every id, text and structure tests rely on; no build step, no new dependency, no runtime external resource; WCAG 2.1 AA, visible focus, labelled inputs, announced banners, a clear Viewer mode; 360 px to desktop).
+
+**Approved related changes (2026-11-20), not separate decisions:** (a) a save-status text in `doc.html` ("Saving...", "Saved", "Not saved"), on condition that the new lines only write text and change no control flow in `save()`, every existing UI test passes unchanged, and its new test file gets a mutation check; (b) error vs success styling of `#message` in `share.html` and `history.html` (a class set by `say()`), with a unit test and a mutation check; `aria-label` on the list title input and the editor textarea; a guard test `tests/unit/ui-standards.test.js` and a raised unit floor. **Phase 5 candidate:** level badges (Owner, Editor, Viewer) on the document list need a `level` field in `GET /api/docs`, an API contract change, so they are out of scope here.
+
+## UI-D1. Where styles live
+
+**Affects:** every page in `public/`, `tests/unit/public-collision.test.js`. **Status:** final (approved and explained back by the architect, 2026-11-20).
+
+- **Choice:** one shared stylesheet, `public/app.css`, linked by every page. Colour literals appear only in its `:root` tokens; a page has no colour, font or spacing literal of its own. A guard test (`tests/unit/ui-standards.test.js`) checks that every page links `/app.css` and that no colour literal exists outside `:root` in `app.css`.
+- **Why:** the five inline blocks have already drifted apart (three page widths, different colours), and nothing enforces one standard. One file that a test checks is the only way the standard stays true over later phases. `app.css` is not at a route path, so `public-collision` allows it; `express.static` serves it with an ETag, so it is fetched once and revalidated. The Dockerfile already copies all of `public/`.
+- **Considered:**
+  - Inline `<style>` per page (today): advantages: no new file, each page self-contained; disadvantages: copies drift, nothing to enforce one standard.
+  - **One shared `public/app.css` (chosen):** advantages: one source of truth, cached once, enforceable by a test; disadvantages: one more request on the first load, and a CSS change affects every page at once.
+  - Shared file plus generated per-page CSS: advantage: the smallest CSS per page; disadvantage: needs a build step, which the task forbids.
+- **Tradeoff:** per-page independence: a change to `app.css` changes every page at once, so every page must be checked after a stylesheet change.
+- **Revisit when:** pages need truly different looks, or the project adopts a build step.
+
+## UI-D2. Styling approach
+
+**Affects:** `public/app.css`, `design-standards.md`, the guard test. **Status:** final (approved and explained back by the architect, 2026-11-20).
+
+- **Choice:** plain CSS with custom properties as design tokens: colour roles (surface, text, border, primary, focus, and info / warning / error / success / neutral status pairs), a type scale (14, 16, 18, 24, 30 px), a spacing scale (4, 8, 12, 16, 24, 32 px), two radii, one shadow, and two page widths. Components (buttons, inputs, lists, banners, badge, read-only editor, save status, empty states) are written in `app.css` using tokens only. No library.
+- **Why:** tokens give every colour, size and space a name, so the guard test can check them, contrast can be checked once per token pair, and dark mode later is a token swap (UI-D4). About 4 KB, no dependency, no build step. A library would bring its own look and class names into our markup; a CDN breaks the no-external-resource rule.
+- **Considered:**
+  - **Plain CSS with tokens (chosen):** advantages: no dependency, small, every value named and checkable; disadvantage: we write and maintain every component.
+  - A classless library (for example Water.css), vendored: advantages: about 2 KB, fast to adopt; disadvantages: its look, not ours; we would override its colours anyway; licence and update tracking.
+  - A component library (for example Pico), vendored: advantage: polished components; disadvantages: about 80 KB, its class names spread into our markup, hard to enforce our tokens.
+  - Any library from a CDN: advantage: no file to keep; disadvantages: breaks the no-external-resource rule, privacy and availability risk.
+- **Tradeoff:** ready-made components: we write and maintain each component ourselves.
+- **Revisit when:** the number of components grows so much that maintaining them costs more than adopting a library.
+
+## UI-D3. Fonts and icons
+
+**Affects:** `public/app.css`. **Status:** final (approved and explained back by the architect, 2026-11-20).
+
+- **Choice:** the system font stack (`system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif`; a system monospace stack for the editor). No icons for now; every action keeps its text label.
+- **Why:** system fonts cost nothing to load, look native on every platform and need no external resource. Every action already has a text label, so icons would add markup without adding meaning.
+- **Considered:**
+  - **System font stack (chosen):** advantages: zero bytes, no licence, no external resource; disadvantage: no distinct brand look, and the font differs slightly between platforms.
+  - A self-hosted web font: advantage: one consistent brand look; disadvantages: about 40-100 KB, licence tracking, a flash of unstyled text.
+  - **No icons (chosen):** advantage: nothing to maintain; disadvantage: a plainer look.
+  - Inline SVG icons next to the text: advantage: quicker scanning; disadvantage: markup in every page and an accessible name to keep for each.
+- **Tradeoff:** a distinct brand look.
+- **Revisit when:** branding becomes a requirement (then a self-hosted font and inline SVG icons, with their names).
+
+## UI-D4. Dark mode
+
+**Affects:** `public/app.css`, `design-standards.md`. **Status:** final (approved and explained back by the architect, 2026-11-20).
+
+- **Choice:** later. No dark mode this round; the tokens are structured so dark mode is one block that overrides the colour tokens (`@media (prefers-color-scheme: dark)`).
+- **Why:** dark mode now doubles the contrast checks and the screenshots in a visual-only task, for no stated user need. Because every colour is a token (UI-D2), adding it later touches only `:root`.
+- **Considered:**
+  - Now, through `prefers-color-scheme`: advantage: users get it at once; disadvantages: double the contrast checks and screenshots, more risk in this task.
+  - **Later, with tokens ready (chosen):** advantage: no cost now, cheap to add; disadvantage: no dark mode this round.
+  - Never: advantage: simplest; disadvantage: rules out a cheap improvement.
+- **Tradeoff:** dark mode this round.
+- **Revisit when:** a user asks for it, or a Phase 5 item touches the client.

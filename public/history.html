@@ -4,22 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>History - CollabDocs</title>
-  <style>
-    body { font-family: sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
-    li { margin: 0.3rem 0; }
-    pre { white-space: pre-wrap; border: 1px solid #ddd; padding: 0.5rem; min-height: 3rem; }
-    #message { min-height: 1.2rem; }
-  </style>
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <main class="page">
   <!-- Phase 4 (P4-D7c 7c-8): revision history for the Owner and Editors. The server decides who may see it. -->
-  <p><a id="back" href="/">&larr; Back to the document</a></p>
+  <p class="topbar"><a id="back" href="/">&larr; Back to the document</a></p>
   <h1>History</h1>
   <p id="message" role="status"></p>
-  <ul id="list"></ul>
+  <ul id="list" class="list"></ul>
   <h2 id="shown-title">Select a revision</h2>
   <pre id="shown"></pre>
   <button id="restore" type="button" disabled>Restore this revision</button>
+  </main>
   <script>
     const id = new URLSearchParams(location.search).get('id');
     const base = '/api/docs/' + encodeURIComponent(id);
@@ -29,8 +26,10 @@
     let selected = null;
     let seenVersion = null; // the document version when this page was opened (P4-D4 4b: what the restorer saw)
 
-    function say(text) {
+    // kind 'error' or 'success' only colours the line (UI look side task, change (b)).
+    function say(text, kind) {
       $('message').textContent = text;
+      $('message').className = kind || '';
     }
 
     async function call(method, url, body) {
@@ -42,7 +41,7 @@
           body: body ? JSON.stringify(body) : undefined
         });
       } catch (err) {
-        say('Network error; try again.');
+        say('Network error; try again.', 'error');
         return null;
       }
       if (res.status === 401) {
@@ -52,7 +51,7 @@
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         say(res.status === 403 ? 'Only the owner and editors can see the history.' : res.status === 409
-          ? 'The document changed since you opened this page; nothing was restored. Reload to see the latest version.' : (data && data.error) || 'Failed (' + res.status + ')');
+          ? 'The document changed since you opened this page; nothing was restored. Reload to see the latest version.' : (data && data.error) || 'Failed (' + res.status + ')', 'error');
         return null;
       }
       return { data };
@@ -93,7 +92,7 @@
       const result = await call('POST', base + '/revisions/' + selected + '/restore', { version: seenVersion });
       if (result) {
         seenVersion = result.data.version;
-        say('Restored revision #' + selected + '. Nothing was deleted: the replaced text is in the history.');
+        say('Restored revision #' + selected + '. Nothing was deleted: the replaced text is in the history.', 'success');
         await load();
       }
     });
