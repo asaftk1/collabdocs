@@ -380,6 +380,42 @@
         };
         if (body.level === 'owner') add('/share.html?id=' + encodeURIComponent(id), 'Share');
         if (body.level !== 'viewer') add('/history.html?id=' + encodeURIComponent(id), 'History');
+        if (body.level === 'owner') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.id = 'delete';
+          button.textContent = 'Delete document';
+          button.addEventListener('click', deleteDocument);
+          linksEl.appendChild(button);
+        }
+      }
+    }
+
+    // Delete side task (DEL-1): owner only (the button above), after a confirm; uses C4 as it is.
+    // Other open pages are disconnected by the server and see R8 ("gone") on their next save.
+    async function deleteDocument() {
+      if (!confirm('Delete "' + titleEl.textContent + '" for everyone? This cannot be undone.')) {
+        return;
+      }
+      let res;
+      try {
+        res = await fetch('/api/docs/' + id, { method: 'DELETE' });
+      } catch (err) {
+        alert('Delete failed: the server could not be reached.');
+        return;
+      }
+      if (res.status === 204) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        clearOwnDraft();
+        leaving = true; // no "leave site?" prompt and no reconnect for a page that is going away
+        location.href = '/';
+      } else if (res.status === 401) {
+        goToLogin();
+      } else if (res.status === 404) {
+        stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.'); // R8
+      } else {
+        alert('Delete failed (' + res.status + ')');
       }
     }
 

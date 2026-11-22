@@ -31,14 +31,16 @@ Status colour meaning: **error** = your text or your rights are at risk (conflic
 ## 3. Layout
 - One column: `<main class="page">`, max width `--page-width`, centred, 16 px side gutter. Sign-in uses
   `page page-narrow`.
-- Top bar (`.topbar`) on every page except sign-in: back link first, then page links, then the mode badge
-  and the save status. It wraps on narrow screens; it never scrolls sideways.
+- Top bar (`.topbar`) on every page except sign-in: back link first, then page links (in `doc.html` also the
+  owner's "Delete document" button), then the mode badge and the save status. It wraps on narrow screens; it never scrolls sideways.
 - One `<h1>` per page (the page or document title). Sections below use `<h2>`.
 
 ## 4. Components
 - **Buttons.** Primary (`type="submit"` or `.button-primary`): the one main action of a form (Create, Share).
   Secondary (default): every other action. Minimum height 40 px (touch). Disabled: 55 % opacity, not
-  clickable. Destructive actions (Remove) are secondary and say what they do; no colour-only meaning.
+  clickable. Destructive actions (Remove, Delete document) are secondary and say what they do; no colour-only meaning.
+  A destructive action that cannot be undone (Delete document) asks first with the browser's `confirm()`,
+  naming what is lost; it is shown only to a user who has the right (the owner).
 - **Inputs.** Every input, select and textarea has a visible `<label>` or an `aria-label` when the context
   makes a visible label redundant (the list title input, the editor). Placeholder text is never the label.
   Controls a page script creates (the level select and Remove button of each share row) get their

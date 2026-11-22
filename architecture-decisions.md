@@ -3047,3 +3047,23 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - the project moves to TypeScript or to workspaces;
   - a folder ends up holding one small file: merge it.
 - **As built (2026-11-22):** 21 files moved with `git mv` (`src/domain/` unchanged); requires changed in `server.js` and 6 files of `src/web/`; path comments in `src/` updated. Tests: 13 Phase 3 files (path-only, allow-listed), 3 Phase 4 files (`domain-boundary.test.js` check (4) now scans `src/web/http/` and `src/web/realtime/`, the same files as before; `metrics-phase4.test.js`; `postgres-lock.run.js`), the allow-list, the new `layer-rules.test.js`, unit floor 145 -> 146. Mutation checks (6, all caught): a library in a web file fails `architecture.test.js`; a level name in `src/web/http/routes/docs.js` fails check (4); an empty and a missing `src/web/realtime/` each fail check (4); an adapter requiring `src/web/` and `errors.js` requiring `src/domain/` each fail `layer-rules.test.js`.
+
+---
+
+# Side task: delete a document from the UI (between Phase 4 and Phase 5)
+
+**Context.** The architect noticed that the UI has no way to delete a document. `DELETE /api/docs/:id` (contract C4, owner only, 204; 404 for another user's or a missing document) and the domain rule `doc.delete(...)` already exist, so this is presentation only: no route, contract, socket message, server file or locked Phase 1-3 test changes. What the server already does on delete: it removes the document with its grants and revisions, then `realtime.disconnectFromDoc(id)` closes every socket on it (P4-D7c 7c-6); an open page's rejoin gets `not_found` (no real-time, no banner), an editor's next save gets 404 and the R8 "gone" banner with "Copy my text", and a Viewer learns it only on reload.
+
+## DEL-1. Where the Delete button lives
+
+**Affects:** `public/doc.html`, `design-standards.md` sections 3 and 4, C4 (used as it is), R8. **Status:** final (Option A, with Considered, Tradeoff and Revisit when, approved by the Software Architect, 2026-11-22).
+
+- **Choice:** a secondary "Delete document" button in the `doc.html` top bar, after Share and History, created by the page script only when `GET /api/docs/:id/access/me` answers `owner` (the same check that shows Share). A click asks the browser's `confirm()` ("Delete "<title>" for everyone? This cannot be undone."); on yes it sends `DELETE /api/docs/:id`: 204 -> this tab's draft is removed and the page goes to `/`; 401 -> login; 404 -> the R8 "gone" banner; anything else or a network error -> an alert, the page stays.
+- **Why:** only `doc.html` already knows the caller's level, so owner-only needs no new API field; C4 still enforces owner-only on the server, the button only hides an action that would fail. `confirm()` is accessible and adds no component. Other open pages need nothing new: the server already disconnects them and R8 covers their next save.
+- **Considered:**
+  - **A: `doc.html` top bar, owner only (chosen).** Advantages: page script only, uses the level the page already asks for; disadvantage: the owner must open a document to delete it.
+  - B: a button on each row of the list page. Advantage: delete without opening; disadvantages: `GET /api/docs` has no owner field, so it needs a `level` field (a contract change, the Phase 5 candidate from the UI look task) or one `/access/me` call per row.
+  - C: A now and B in Phase 5 with the `level` field. Advantage: both places in the end; disadvantage: B waits for a Phase 5 decision.
+- **Tradeoff:** delete from the list, and an immediate notice to other open pages (they learn of the delete only on their next save or reload; a real-time "deleted" message would be a contract change).
+- **Revisit when:** Phase 5 adds a `level` field to `GET /api/docs` (then the list can offer Delete, option C), or users report losing work because a collaborator kept typing into a deleted document.
+- **As built (2026-11-22):** `public/doc.html` (`refreshMode()` adds the button, `deleteDocument()`), `design-standards.md` sections 3 and 4, new `tests/unit/ui-delete.test.js` (4 tests: owner sees it and editor/viewer do not; cancel sends nothing; confirm sends DELETE and goes to `/`; 404 shows "gone"), unit floor 146 -> 150. Mutation checks (3, all caught): the button shown to every level; the confirm skipped; no navigation after 204. The `ui-standards` guard does not see the button (it reads static markup only, and the button is script-created with a text name).
