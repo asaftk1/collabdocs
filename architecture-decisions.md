@@ -3067,3 +3067,365 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
 - **Tradeoff:** delete from the list, and an immediate notice to other open pages (they learn of the delete only on their next save or reload; a real-time "deleted" message would be a contract change).
 - **Revisit when:** Phase 5 adds a `level` field to `GET /api/docs` (then the list can offer Delete, option C), or users report losing work because a collaborator kept typing into a deleted document.
 - **As built (2026-11-22):** `public/doc.html` (`refreshMode()` adds the button, `deleteDocument()`), `design-standards.md` sections 3 and 4, new `tests/unit/ui-delete.test.js` (4 tests: owner sees it and editor/viewer do not; cancel sends nothing; confirm sends DELETE and goes to `/`; 404 shows "gone"), unit floor 146 -> 150. Mutation checks (3, all caught): the button shown to every level; the confirm skipped; no navigation after 204. The `ui-standards` guard does not see the button (it reads static markup only, and the button is script-created with a text name).
+
+---
+
+# Phase 5: Application layer (use cases, DTOs, error mapping, consuming domain events)
+
+**Status: Phase 5 plan approved (2026-11-22); implementation not started.** Plan, audit and option analysis: `phase5-plan.md` (the D1 audit of every handler, three independent perspectives: strict DDD, smallest diff, testability). Decision order approved 2026-11-22: P5-D1 use case boundaries, P5-D2 DTOs, P5-D3 error mapping, P5-D4 side-effect coordination (including phantom events / outbox and the P4-D5 5a exception), P5-D5 `src/application/` and the merged import-rule test, P5-D6 freezing the Phase 4 test files (after P5-D5), P5-D7 P3-A revisit.
+- Fields marked **DRAFT** are not final until the architect confirms they can explain them.
+- In Phase 5 documents, FRn/NFRn/ACn mean Phase 5 ids; earlier ids carry their prefix (P2-, P3-, P4-).
+
+## Context
+
+### Requirements referenced
+| Id | Requirement |
+|---|---|
+| FR1 | Every business operation goes through a use case (plain input, plain output, load -> domain -> save -> side effects in between). Operations that do not touch the domain (auth flows, system metrics) go through infrastructure services instead. |
+| FR2 | Route handlers are thin: parse the HTTP request, call a use case (or infrastructure service), return the response. No domain calls, no repository access, no manual side effects. |
+| FR3 | The API never exposes domain objects directly; Request and Response DTOs define what crosses the boundary. |
+| FR4 | Errors map consistently from type to HTTP status and a uniform envelope; the mapping lives in one place. |
+| FR5 | Domain events emitted in Phase 4 are consumed; side effects happen because of the event, not because a handler remembered to call them. |
+| NFR1 | Framework-independent use cases: use case files import nothing from the web framework. |
+| NFR2 | Domain-API isolation: renaming or adding a field on a domain entity does not automatically change the API response. |
+| NFR3 | Use case unit tests run with in-memory repositories and an in-memory real-time service; no HTTP, database or real-time server. |
+
+| AC | Acceptance criterion |
+|---|---|
+| AC1 | Every route handler: parse -> call exactly one use case (or infrastructure service for auth/metrics flows) -> return the response DTO; nothing else. |
+| AC2 | No domain object is returned from any API endpoint; Response DTOs at every boundary. |
+| AC3 | Use case files have zero imports from the web framework. |
+| AC4 | Every domain error type maps to the same HTTP status across endpoints; the error envelope is uniform. |
+| AC5 | Domain events are consumed; side effects happen because of event consumption, not a manual call in a route handler. |
+| AC6 | All Phase 1-4 tests still pass; Phase 5 is observable-behaviour-stable; a prior test that legitimately changes is updated, not skipped. |
+
+Out of scope (worksheet constraints): CQRS and Event Sourcing (Phase 6, analysis only); microservices extraction (Phase 6, analysis only); the rate-limiting / CORS middleware deferred in Phase 3 stays deferred unless a use case needs it.
+Quality-attribute ranking: Performance > Resilience > Scalability > Consistency > Maintainability.
+
+## P5-D1. Use case boundaries
+
+**Affects:** FR1, FR2, NFR1, NFR3, AC1; drives P5-D2 to P5-D5. **Status:** final (choice approved with (a3) and (b2), and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Rule:** a use case is one operation whose result depends on a domain decision, started by a client (a route or socket message) or by the system (the access sweep). It takes a plain input, loads, asks the domain, saves, pulls the events, and returns a DTO or nothing, never an Express or domain object.
+  - **Classification test:** does the operation ask the domain (the `Document` aggregate or the `AccessLevel` rights table) to decide anything? Yes -> use case; no -> infrastructure service. Input-format checks are not a domain decision and stay in the web layer.
+  - **Granularity:** one use case per operation. Secondary reads (`listAccess`, `revisions.get`, `findByEmail`), the reload after a lost write, the mappers and the events-to-effects step are steps inside a use case, never use cases of their own.
+  - **The 15 use cases** (handler ids from the audit, `phase5-plan.md` section 2):
+
+    | # | Use case | Covers | Output | Events pulled |
+    |---|---|---|---|---|
+    | U1 | ListDocuments | `GET /api/docs` | `[{ id, title, updatedAt }]` | - |
+    | U2 | CreateDocument | `POST /api/docs` | document DTO | DocumentCreated |
+    | U3 | GetDocument | `GET /api/docs/:id` | document DTO | - |
+    | U4 | SaveDocument | `PUT /api/docs/:id` | document DTO; a conflict error carrying `{ shared }` | DocumentSaved |
+    | U5 | DeleteDocument | `DELETE /api/docs/:id` | nothing | DocumentDeleted |
+    | U6 | GetMyAccess | `GET .../access/me` | `{ level }` | - |
+    | U7 | ListAccess | `GET .../access` | `[{ userId, email, level, grantedAt }]` | - |
+    | U8 | ShareDocument | `PUT .../access` | `{ userId, email, level, grantedAt }` | CollaboratorAdded / CollaboratorLevelChanged / none |
+    | U9 | LeaveDocument | `DELETE .../access/me` | nothing | CollaboratorRemoved (self) |
+    | U10 | RemoveCollaborator | `DELETE .../access/:userId` | nothing | CollaboratorRemoved (owner) / none |
+    | U11 | ListRevisions | `GET .../revisions` | `[{ number, kind, restoredFrom, docVersion, createdAt, byMe }]` | - |
+    | U12 | GetRevision | `GET .../revisions/:n` | summary + `content` | - |
+    | U13 | RestoreRevision | `POST .../revisions/:n/restore` | document DTO | DocumentRestored |
+    | U14 | JoinDocument | socket `join` | `{ canEdit }`, internal only (the gateway stores it; the join ack stays exactly `{ ok: true }`), or `not_found` / `unavailable` | - |
+    | U15 | CheckLiveAccess | the access part of the sweep timer | nothing (it disconnects) | - |
+  - **(a3) Infrastructure services:** one AuthService for login, callback, logout and `/api/auth/me`. The ops routes `/healthz`, `/metrics`, `/metrics/prometheus` stay as they are: each already makes one call to an existing infrastructure object (`storage.ping`, `stats`, `metrics`).
+  - **(b2) CheckLiveAccess** gets the real-time port injected (`localConnections`, `disconnectLocal`), checks the rights with one batched `levelsFor` lookup and disconnects. The session part of the sweep (no domain decision) stays an infrastructure step on the same timer, before it.
+  - **Outside the use cases:** the socket handshake (infrastructure) and the edit relay, which stays a pure relay with no load.
+- **Why:**
+  - FR1 and the classification test give one use case per operation that asks the domain; nothing else is a use case.
+  - FR2: no handler keeps repository access, which is why U1 and U6 are use cases too, and why `/api/auth/me` (`users.findById`) moves into AuthService.
+  - AC1 is the completeness check: every route maps to exactly one use case or infrastructure service, and the audit found no handler that needs two.
+  - (a3): the login state is created in login and verified in the callback, so one AuthService keeps that security rule in one place; the ops routes already make exactly one infrastructure call each, which AC1 allows, so a wrapper would add code and nothing else.
+  - (b2): the disconnect is a side effect, and FR2/AC1 keep side effects out of the handler and the timer; NFR3 names the test setup (an in-memory real-time service) and `tests/fakes/memory-realtime.js` already implements both methods. Same single batched lookup per replica as today (Performance unchanged).
+  - The edit relay stays outside so it keeps working when the database is down (P2-D3c, Resilience); it is also the hot path (Performance).
+- **Considered:**
+  - **Per operation (chosen).** Advantages: one use case per handler matches AC1 one-to-one; each use case has only the ports it needs, so unit tests stay small (NFR3). Disadvantage: 15 units and more wiring.
+  - **Coarse: one service per aggregate** (a `DocumentService` with 13 methods). Advantage: fewer files. Disadvantages: every method shares one dependency set, so every unit test builds all of it; the service grows with each operation.
+  - **Fine: one use case per domain method** (for example a separate authorize step). Advantage: very small units. Disadvantage: they do not map to handlers, so a handler would call several and break AC1.
+  - (a): **a1** a service for every route including ops (one uniform rule; wrappers that only forward); **a2** services only where a route orchestrates (least code; splits the login state check between a handler and a service; AC1 needs an exception list); **a3** chosen.
+  - (b): **b1** connections in, ids out (pure; the disconnect stays in the web layer, against FR2); **b2** chosen; **b3** (docId, userId) pairs in, stale pairs out (the matching that decides who loses access moves into the adapter).
+- **Tradeoff:** more small files and more wiring in `server.js`; U1 and U6 are use cases although they change nothing, because FR2 forbids repository access in handlers; the ops routes are a documented exception (they call one infrastructure object directly); the edit relay is not a use case; CheckLiveAccess depends on per-replica connection state.
+- **Revisit when:** a route needs two use cases; a second entry point (a CLI or a queue consumer) appears and does not fit the per-operation input; an ops route starts orchestrating beyond one call; the edit relay needs a stored-state check (that would change the P2-D3c outage behaviour); the sweep moves to a central worker.
+- **Amendment (2026-11-22, approved by the Software Architect):** U14 throws `ApplicationError` / `DomainError`, and the join handler maps the error to the ack, as recorded in P5-D3. The U14 row above is kept as written.
+
+## P5-D2. DTO design
+
+**Affects:** FR3, NFR1, NFR2, AC2, AC6. **Status:** final (Option A without D approved, with the characterization-first addition, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Requests:** a plain input object per use case (for example `{ userId, docId, content, version }`), described by a JSDoc typedef in the use case file. Input-format checks stay in the web layer (P5-D1).
+  - **Responses:** six free mapper functions in the application layer, one per view, each naming its output fields explicitly, dates as ISO strings:
+
+    | Mapper | Shape | Used by |
+    |---|---|---|
+    | `toDocument` | `{ id, title, content, version, createdAt, updatedAt }` | U2, U3, U4, U13 |
+    | `toListItem` | `{ id, title, updatedAt }` | U1 |
+    | `toMyAccess` | `{ level }` | U6 |
+    | `toAccessEntry` | `{ userId, email, level, grantedAt }` | U7, U8 |
+    | `toRevisionSummary` | `{ number, kind, restoredFrom, docVersion, createdAt, byMe }` | U11 |
+    | `toRevisionDetail` | summary + `content` | U12 |
+  - Use cases never return domain objects. This moves today's inline mapping (`toDoc`, `revisionSummary`, the inline maps in the handlers) out of the handlers; it does not redesign it. The socket `saved` payload is built from events and belongs to P5-D4.
+  - **No `level` field on `GET /api/docs`** (option D): it stays DEL-1's revisit trigger.
+  - **Proof, in this order:**
+    1. **Characterization tests first, against the current Phase 4 code, seen passing before any code moves:** golden tests that pin each shape's exact `JSON.stringify` output (key order included; no test pins order today), and new key pins for the two unpinned shapes (the `PUT .../access` answer and the revision detail). Written after the move, they would only pin whatever the new code produces.
+    2. The existing shape tests pass unchanged: `tests/api/crud.test.js:24,54` (Phase 1-2 freeze), `tests/unit/handlers-docs.test.js:26,35` (Phase 3 freeze), `tests/api/revisions.test.js:35,52`, `tests/api/sharing-rights.test.js:51,54,109`, `tests/api/ui-phase4.test.js:157`.
+    3. An NFR2 test: a mapper given an input with extra fields (for example `ownerId`, a new field) returns the same output.
+    4. An AC2 check in the use case unit tests: every output is plain data (prototype `Object.prototype`, or an array of such), never a `Document` or `Revision`.
+- **Why:**
+  - FR3 and NFR2: each mapper names its fields, so a new or renamed domain field never reaches the API by accident.
+  - AC2: use cases return mapper output only; the AC2 check and the P5-D5 import rule (handlers do not import `src/domain/`) prove it.
+  - NFR1: inputs and outputs are plain data, so use cases need no web-framework type.
+  - AC6: the six shapes are exactly today's; the characterization tests, written before the move, prove the move changed no byte.
+  - Least code for the same proof (Performance and Maintainability: no class layer).
+- **Considered:**
+  - **A: plain inputs, free mapper functions, one shape per view (chosen).** Advantages: least code; a move, not a redesign. Disadvantage: no compile-time types; a mapper mistake is caught only by tests.
+  - **B: request and response DTO classes** (validating constructors, static `from`). Advantage: the boundary is visible as named types. Disadvantages: the same JSON with more code; double validation (format checks already live in the web layer); `instanceof` coupling across layers.
+  - **C: one shape per resource** (for example the full document in the list). Advantage: one mapper per resource. Disadvantages: breaks the frozen list shape (`crud.test.js:54`) and sends every document's content in the list (Performance).
+  - **D: a `level` field on `GET /api/docs` (contract change).** Advantages: list badges and DEL-1 option C (Delete from the list) without a per-row `/access/me`. Disadvantages: breaks the frozen Phase 1-2 test `crud.test.js:54` (no exceptions, P3-C) and the Phase 3 pin `handlers-docs.test.js:35`; changes the storage port (`listForUser`, the contract file and both implementations), the SQL and `index.html`; against AC6.
+- **Tradeoff:** no type safety beyond tests and JSDoc; six mappers to keep in step with the routes; the list still has no level, so no badges and no Delete from the list; the golden tests fail on any key reorder, even a harmless one (on purpose).
+- **Revisit when:** the project moves to TypeScript; a second client (mobile, public API) needs different shapes; the architect approves list badges or Delete from the list (reopens D as its own contract change); a mapper starts holding logic beyond picking and formatting fields.
+
+## P5-D3. Error mapping
+
+**Affects:** FR4, NFR1, AC1, AC4, AC6. **Status:** final (Option B with M1, without D, approved with the socket-mapping addition, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Bodies stay byte-identical**: every status and body of `phase4-summary.md` section 6, the 401/503/413/415 bodies and the nginx 429 unchanged; no `code`, no field-level details.
+  - **Who raises what** (no inner layer knows HTTP):
+
+    | Category | HTTP answer | Raised by | Type |
+    |---|---|---|---|
+    | Not signed in | 401 "Authentication required" | web (session middleware) | `UnauthenticatedError` |
+    | Storage down | 503 "Storage unavailable" | infrastructure (adapters); `route()` for an unknown rejection | `StorageUnavailableError` |
+    | Input format (the validation category) | 400 (existing texts); 413; 415 | web (`check*`, body parser, `require-json`) | `ValidationError` / `AppError` |
+    | Not found | 404 "Document not found" / "Revision not found" | application (`not_found`, `revision_not_found`); domain (`not_member`) | `ApplicationError` / `DomainError` |
+    | No right | 403 "Forbidden" | domain (`forbidden`) | `DomainError` |
+    | Domain rule | 400, the domain's message | domain | `DomainError` |
+    | Conflict | 409 `{ error, currentVersion }` | application (`conflict`, both stale paths of U4, and U13); domain (`stale_version`) | `ApplicationError` / `DomainError` |
+    | Version limit | 503 | domain (`limit_reached`) | `DomainError` |
+    | Broken stored row | 500 "Internal error", `kind="invariant"` | domain (`invalid_stored_state`) | `DomainError` |
+    | Unknown | 500 "Internal error", `kind="unhandled"` | the error mapper | - |
+  - **New `ApplicationError(code, message, details)`** in the application layer, shaped like `DomainError`, with no status. Codes: `not_found`, `revision_not_found`, `conflict` (`details: { currentVersion, shared? }`). Web and infrastructure keep their existing types.
+  - **HTTP mapping: one table, in `errorMapper`** (`src/web/http/middleware/error-mapper.js`, the last pipeline step), from every `DomainError` and `ApplicationError` code to status and body. `route()` is unchanged.
+  - **Socket mapping: one documented mapping, in `src/web/realtime/handlers.js`** (the join handler), for U14. U14 throws, and the handler maps:
+    - `not_found`, `not_member` and a missing or expired session -> ack `{ error: "not_found" }`;
+    - `invalid_stored_state` -> `{ error: "not_found" }`, logged `kind="invariant"` (as P4-D7c 7c-4);
+    - anything else (storage) -> `{ error: "unavailable" }`.
+
+    The join is the only socket path that can fail with these errors: the edit relay has no load, and the sweep answers nobody. This refines P5-D1's U14 row (U14 throws instead of returning `not_found` / `unavailable`); P5-D1 is amended only with the architect's approval.
+  - **Status order** 401 -> 503 -> 401 -> 400 (input format) -> 404 -> 403 -> 400 (domain rule) -> 409 -> 503 (version limit) comes from two orders:
+    - the pipeline order (session, storage, session, web format checks), unchanged;
+    - the order of steps inside each use case: load -> 404 -> `assertCan` 403 -> domain rule -> 409 -> version limit; restore keeps `assertCan('restore')` before fetching the revision (4a finding 7).
+  - **Conflict metric (M1):** U4 throws `ApplicationError('conflict', { currentVersion, shared })` on both stale paths (it rethrows the domain's `stale_version`; the lost-write path throws it directly). U13 throws it without `shared`, so a restore is not counted. When `shared` is present, the error mapper sets `res.locals.saveConflict = { shared }`; `access-log.js` and `prometheus.js` are unchanged.
+  - **Proof:**
+    - unchanged: `tests/api/sharing-rights.test.js` (rights table x every route: 400 -> 404 -> 403 -> 400 -> 409), `revisions.test.js`, the Phase 2 tests for 401 -> 503 -> 401 (`auth-required.test.js`, `tests/stack/auth.test.js`), `tests/stack/health.test.js`; the conflict metric tests (`unit/metrics-phase4.test.js`, the stack 7c-9 test);
+    - new: a mapper table test (each code -> one status and body on every route: AC4); use-case unit tests asserting the error code each step throws; a socket mapping test (every code U14 can throw -> its ack, invariant logged);
+    - unchanged socket tests: `tests/unit/realtime-handlers.test.js`, `realtime-phase4.test.js` (invariant -> `not_found`), `tests/api/realtime-auth.test.js` (`not_found`), `tests/stack/auth.test.js:51` (`unavailable`).
+- **Why:**
+  - FR4 and AC4: each code maps to one status and body in one HTTP table; the one socket mapping covers the only other transport, and both are tested by enumerating the codes.
+  - NFR1: the application and domain layers carry codes, never statuses or bodies; HTTP stays in the web layer.
+  - AC6: bodies are byte-identical, so no client and no frozen test changes.
+  - AC1: the conflict metric is set by the mapper, so the PUT handler stays parse -> call -> return.
+- **Considered:**
+  - **A: the existing HTTP-carrying types thrown from use cases.** Advantage: no new type, smallest diff. Disadvantages: HTTP statuses in the application layer; the mapping split between the mapper's table and the error classes (against FR4); the metric has no clean place.
+  - **B: `ApplicationError` with codes, one table (chosen).** Advantages: one place, no HTTP in inner layers, AC4 testable by a table test. Disadvantages: one more type; more lines touched in the move.
+  - **C: new `DomainError` codes for the application cases.** Advantage: one business error type. Disadvantage: storage races and missing rows become domain vocabulary; the domain's pinned `CODES` list changes for an application concern.
+  - **D: the `{ code, message, requestId }` envelope (separate).** Advantage: a machine-readable code. Disadvantages: breaks the clients that read `error` (`public/index.html:70`, `share.html:60`, `history.html:54`) and the nginx 429 body; even an additive `{ error, code, requestId }` breaks 74 exact-body assertions (Phase 1-2 freeze 19, Phase 3 freeze 35, Phase 4 tests 20; `phase5-plan.md` 6.1); `requestId` repeats the C15 header.
+  - Socket mapping: a shared code table with HTTP and socket columns (one file, but the HTTP mapper changes shape for three socket outcomes) vs one documented socket mapping in the join handler (chosen, smaller).
+  - Conflict metric: **M1** the error carries `shared` and the mapper sets it (chosen); **M2** the handler copies it (breaks AC1); **M3** the use case calls a metrics port (changes a port, `prometheus.js` and the access-log path).
+- **Tradeoff:**
+  - no machine-readable `code` and no field-level details in error bodies;
+  - one more error type;
+  - two documented mappings (HTTP table, socket join), not one;
+  - conflicts are counted only on the HTTP path;
+  - the mapper is the single point every HTTP error goes through, so a table mistake hits every route (the table test guards it).
+- **Revisit when:**
+  - a client needs to branch on error codes, or a public or second client appears (reopens D as a versioned contract change);
+  - a non-HTTP entry point saves documents (reopens M3);
+  - the UI asks for field-level errors;
+  - a second socket message can fail with these errors (then consider the shared code table).
+
+## P5-D4. Side-effect coordination
+
+**Affects:** FR5, NFR1, NFR3, AC5, AC6; P4-D5 (5a), P4-D6. **Status:** final (C2 with h1, no outbox now, 5a kept, approved with the effect-error correction, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Coordination (C2): one in-process dispatcher** in the application layer, `dispatch(events, context)`, with one map from event type to effect. It is injected into the use cases as a function; a use case calls it once, after its write committed. It runs synchronously and is not awaited (fire-and-forget, as today). Its handlers get the real-time port; use cases never see it.
+  - **The map:**
+
+    | Event | Effect |
+    |---|---|
+    | DocumentCreated | none |
+    | DocumentSaved | broadcast `saved { docId, version, hash }` |
+    | DocumentRestored | broadcast `saved { docId, version, hash, restored: true }` |
+    | CollaboratorAdded | none (a new member has no sockets on the document yet) |
+    | CollaboratorLevelChanged | `disconnectFromDoc(docId, userId)` |
+    | CollaboratorRemoved | `disconnectFromDoc(docId, userId)` |
+    | DocumentDeleted | `disconnectFromDoc(docId)` (everyone) |
+
+    Effects with no event behind them, staying that way:
+    - the conflict metric (from an error, P5-D3 M1);
+    - the session sweep and CheckLiveAccess disconnects (a periodic correction, U15);
+    - logout's `disconnectSession` (AuthService);
+    - the HTTP and error metrics (the access log).
+  - **The `saved` hash (h1):** the use case passes the write result as `context` (`{ saved }`); the `saved` handler computes `sha256(saved.content)` and uses `saved.version`. Events stay ids-only (P4-D6). The application layer uses `node:crypto` (a Node built-in, not a framework); P5-D5's import rule allows it.
+  - **No phantom events:** domain methods push events onto the in-memory aggregate before the write. A use case pulls and dispatches only after the awaited write resolved successfully; if the write throws or returns null, the aggregate is dropped with its events.
+    - U2: after `documents.create`.
+    - U4, U13: after `saveContent` returns the row (null -> the lost-write `conflict`, no pull).
+    - U5: after `documents.delete` returns true.
+    - U8, U9, U10: the use case keeps the aggregate built inside `decide` in an outer variable and pulls after `changeAccess` resolved (after COMMIT). A throw in `decide` rolls back and passes through; null means `decide` was never called; `decide` runs exactly once.
+  - **Deliberate behaviour change: an effect error never turns a committed write into an error answer.** The dispatcher catches and logs each handler's error. Today `broadcastToDoc` and `disconnectFromDoc` are synchronous with no try/catch, so a synchronous throw after the commit reaches `route()` and a committed save answers 503; with the catch it answers 200 (the write did happen, and a 503 would make the client believe it did not).
+  - **No outbox now.** Every effect is a best-effort live notification with a repair: a missed `saved` -> the client resyncs on its next mismatched delta (R2) or reload; a missed disconnect -> CheckLiveAccess within one sweep interval. Same guarantee as today.
+  - **P4-D5 5a kept:** one port call is the transaction boundary (`saveContent` writes content and revisions in one statement; `changeAccess` holds its transaction around `decide`). Use cases never open transactions.
+  - **Proof:**
+    - AC5: a use case run with a dispatcher that drops events gives zero broadcasts and zero disconnects on `tests/fakes/memory-realtime.js`; with the real dispatcher the effects appear; one test per map entry.
+    - Phantoms: use-case unit tests with a repository that returns null, one that throws, and one whose `decide` throws: the dispatcher records zero events. Mutation check: pull before the write, and these tests must fail.
+    - Effect error: a dispatcher handler that throws still gives 200 and logs the error. Mutation check: remove the catch, and that test must fail.
+    - Unchanged: the frozen real-time payload tests (`tests/api/realtime.test.js`, the PUT `saved` exactly `{ docId, version, hash }`), `tests/api/revisions.test.js` (`restored: true`), `tests/stack/access-live-phase4.test.js` (disconnects across replicas).
+  - **Performance:** an in-process loop over 0-2 events and one map lookup per write; no extra I/O; one hash as today. Measured at the end of Phase 5 with same-session paired runs (P4-D5 method): A = `91fe0fd`, B = the Phase 5 as-built, 3 + 3 alternating, the frozen load test at 100 and 400 writes/s, medians compared; trigger P4-D5's "roughly doubles". This measures all of Phase 5 together; the dispatcher's share cannot be isolated.
+- **Why:**
+  - FR5 and AC5: every effect happens because of an event, through one map that one set of tests checks.
+  - NFR3: use cases get the dispatcher as a function; tests use a recording dispatcher or the real one with the in-memory real-time fake.
+  - NFR1 and P4-D6: events stay ids-only; the hash comes from the write result.
+  - Resilience: no phantom effects for failed writes, and a failing effect cannot misreport a committed write.
+  - Performance: no outbox write on the hot path; no extra I/O in dispatch.
+  - P4 FR3: keeping 5a means a revision can never be lost between two writes.
+- **Considered:**
+  - **C1: direct calls after commit in each use case.** Advantage: simplest, explicit. Disadvantages: the event-to-effect mapping repeated in 6 use cases; every use case depends on the real-time port; no single place to test AC5.
+  - **C2: in-process dispatcher (chosen).** Advantages: one map, one test point, use cases free of the real-time port. Disadvantage: one indirection.
+  - **C3: a publisher port with an adapter.** Advantage: ready for out-of-process delivery. Disadvantages: a port, contract and adapter for one implementation; out-of-process delivery also needs an outbox.
+  - **h1: hash in the `saved` handler from the write result (chosen); h2: a port method `broadcastSaved(...)` hashing in the adapter** (changes the port, the contract and both implementations); **h3: hash in the event** (breaks P4-D6; the domain cannot hash, `crypto` is banned by P4-D7a).
+  - **Outbox now:** a reliable effect after a crash, at the cost of a write in every save transaction and a relay process; not needed while every effect is best-effort with a repair.
+  - **Instead of 5a:** a unit-of-work port (use cases own transactions; a pooled connection held across application code); a revision insert from a `DocumentSaved` handler (history lost on a crash between the writes unless there is an outbox; two statements per save).
+- **Switch condition:**
+  - C2 -> C3 with an outbox when the first durable consumer appears (notification emails, an audit log, a search index), or when an effect becomes slow enough to delay the request or needs a retry.
+  - Split the map by module when it passes about 10 handlers or a separate team must add handlers without touching the application layer.
+- **Tradeoff:** effects stay best-effort and are lost if the process crashes after the commit (repaired by R2 and the sweep, not retried); one more indirection; `node:crypto` in the application layer; 5a stays an exception to "one aggregate per transaction"; DocumentCreated and CollaboratorAdded are dispatched to no handler; effects are local to the process.
+- **Revisit when:** the first durable consumer appears (emails, audit, search); an effect becomes slow or needs a retry; the map passes about 10 handlers or a separate team owns handlers; write p95 roughly doubles in the paired runs; CQRS or event sourcing is adopted (Phase 6 analysis).
+
+## P5-D5. `src/application/` and the import rule
+
+**Affects:** NFR1, AC3, FR2; SRC-D1 and P4-D7a (their "Revisit when": Phase 5 adds `src/application/` and merges the import-rule tests); the stability items "`server.js` the only composition root" and "`createApp(deps)`". **Status:** final (L2 with AuthService in `src/infrastructure/`, N3b, W1 and the merged test with 12 mutation checks approved, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Layout (L2): one flat `src/application/` with seven files.**
+    - `documents.js` holds U1-U5 and the shared private steps (load, lost write);
+    - `sharing.js` U6-U10, `revisions.js` U11-U13, `realtime.js` U14-U15;
+    - `mappers.js` (P5-D2), `errors.js` (`ApplicationError`, P5-D3), `dispatcher.js` (P5-D4).
+
+    Each use case is still its own exported function with its own dependencies (P5-D1); a file groups them like the routes, it does not merge them.
+  - **AuthService** (an infrastructure service, P5-D1 (a3)) lives in `src/infrastructure/auth-service.js`, flat beside `errors.js` and `log.js`; cookies and redirects stay in `src/web/http/routes/auth.js`.
+  - **Import matrix:**
+
+    | A file in | may import | must not import |
+    |---|---|---|
+    | `src/domain/` | relative paths inside `src/domain/` only (P4-D7a, unchanged; banned globals unchanged) | everything else, `node:` built-ins included |
+    | `src/application/` | `src/application/`, `src/domain/`, the built-in `node:crypto` | `src/web/`, `src/infrastructure/` at runtime (ports and adapters are injected; JSDoc type references live in comments), any library (so no Express or Socket.IO: AC3) |
+    | `src/infrastructure/` | `src/infrastructure/`; libraries only in `adapters/`, one site each | `src/web/`, `src/domain/`, `src/application/` |
+    | `src/web/` | `src/web/`, `src/application/`, `src/infrastructure/errors.js` and `log.js`, **and from the domain only `src/domain/errors.js` (N3b: the error mapper must recognise `DomainError`)**; Express only in `app.js` | `src/infrastructure/adapters/` and `ports/`; any other domain file |
+    | `server.js` | anything under `src/`; the only importer of `src/infrastructure/adapters/` | any library |
+  - **Wiring (W1):**
+    - `server.js` calls `createApplication({ documents, revisions, users, realtime, now, log })`, which returns the use cases and the dispatcher; it also builds AuthService;
+    - it passes them in `createApp(deps)` (the name is kept; `deps` gains `application` and `auth`) and to the real-time handlers;
+    - handlers never hold a repository.
+
+    `tests/fakes/test-app.js` mirrors `server.js` with the in-memory ports; `tests/unit/public-collision.test.js` adjusts its `createApp` call.
+  - **One test file, `tests/unit/layers.test.js`**, replacing `tests/unit/architecture.test.js` (Phase 3, frozen, allow-listed: deleted), `tests/unit/domain-boundary.test.js` (4a: deleted) and `tests/unit/layer-rules.test.js` (SRC-D1: deleted). Every old check stays a `test()` of its own under its old name (9), plus 3 new ones (12 at least; the unit floor only rises):
+
+    | Check | Meaning |
+    |---|---|
+    | architecture self-check | unchanged; also reads `src/application/` |
+    | architecture AC1 | libraries only in `adapters/`, Express only in `app.js`, `server.js` no library; now also over `src/application/` |
+    | architecture AC5 | one import site per library; `fetch` only in the WorkOS adapter (unchanged) |
+    | architecture AC2 | route files do not log, write error statuses or catch around `await` (`/healthz` exception) (unchanged) |
+    | domain-boundary (1) | domain imports only inside `src/domain/` (unchanged) |
+    | domain-boundary (2) | the 16 banned globals (unchanged) |
+    | domain-boundary (3) | self-check with planted violations (unchanged) |
+    | domain-boundary (4) | no owner field or level name in `src/web/http/`, `src/web/realtime/`, **and now `src/application/`** (the rights table lives only in the domain) |
+    | layer-rules | infrastructure imports nothing from web, domain **or application** |
+    | new: application rule | `src/application/` imports only `application`, `domain`, `node:crypto` (NFR1, AC3) |
+    | new: web rule | `src/web/` imports no adapters or ports, and from the domain only `errors.js` (N3b) |
+    | new: composition rule | only `server.js` imports `src/infrastructure/adapters/` |
+  - **Allow-list (`tests/unit/phase3-tests-unchanged.test.js`), reason texts updated:**
+    - `architecture.test.js`: "...; then merged into `tests/unit/layers.test.js`, claims unchanged (P5-D5)";
+    - `tests/fakes/test-app.js`: "...; then builds the application and passes it in `createApp(deps)`, as `server.js` does (P5-D5 W1)";
+    - `tests/unit/public-collision.test.js`: "...; then its `createApp` call gets the `deps` of P5-D5 W1, claim unchanged".
+
+    An allow-listed file is excluded from the guard entirely, so any change to it passes: **P5-D6 must say how the allow-list is emptied** (the allow-listed files re-frozen at the new baseline) so that nothing stays unguarded.
+  - **Mutation checks (12, one per rule):**
+    1. a use case requires `express` (application rule, AC1);
+    2. a use case requires `../web/ids` (application rule);
+    3. a use case requires an adapter (application and composition rules);
+    4. a use case requires `node:fs` (application rule);
+    5. a route file requires `src/domain/document` (web rule);
+    6. a route file requires a port (web rule);
+    7. an infrastructure file requires `src/application/errors` (infrastructure rule);
+    8. `src/web/app.js` requires an adapter (composition rule);
+    9. `'viewer'` in `src/application/sharing.js` (check (4));
+    10. `Date.now()` in a domain file (check (2));
+    11. an empty `src/application/` (self-check);
+    12. a second `require('pg')` outside the adapter (AC1, AC5).
+- **Why:**
+  - NFR1 and AC3: the application layer can reach no library and nothing in `src/web/`, so no web-framework type can enter a use case; the rule is a test, not a convention.
+  - FR2: with W1 the handlers receive use cases only; they hold no repository to call.
+  - `server.js` stays the only composition root (stability item), now also enforced by a test.
+  - N3b: the domain error type is part of the contract the web maps (P5-D3); entities and value objects are not (NFR2, AC2). An explicit exception is more honest than a re-export.
+  - L2 keeps per-operation use cases (P5-D1) without one-file boilerplate, within SRC-D1's flat-folder rule.
+  - One test file gives one place for every layer rule, as SRC-D1 and P4-D7a planned.
+- **Considered:**
+  - **L1: one file per use case** (18 files and a subfolder; mostly boilerplate); **L2 (chosen)**; **L3: one big file** (about 350 lines mixing use cases, mappers, errors and the dispatcher).
+  - **AuthService in `src/application/`** (beside the use cases, but it asks the domain nothing) vs **`src/infrastructure/`** (chosen, matches P5-D1's classification).
+  - **N3a: re-export `DomainError` through the application** (one rule, but it hides the dependency) vs **N3b** (chosen).
+  - **W2: build the application inside `createApp`** (no test file changes, but two composition roots and repositories held by the web layer) vs **W1** (chosen).
+  - Keeping three test files vs one merged file (chosen).
+- **Tradeoff:**
+  - a file holds several use cases;
+  - one named exception for the domain error type;
+  - `node:crypto` in the application layer;
+  - two allow-listed Phase 3 files change (`test-app.js`, `public-collision.test.js`), and one frozen Phase 3 test file is deleted with its claims moved, not dropped;
+  - the scans still see only literal `require` calls (computed requires and dynamic imports are left to review).
+- **Revisit when:** a resource file passes about 300 lines or a use case needs its own collaborators (split as in L1); a second entry point appears (it gets its own composition root); the project moves to ES modules or TypeScript (replace the scans, for example with a dependency checker); the web layer needs another domain file; the application layer needs another built-in.
+
+## P5-D6. Freezing the Phase 4 test files
+
+**Affects:** AC6; the stability item "prior tests change only with the architect's approval"; P4-D7d (the Phase 3 guard); P5-D5 (its allow-list changes). **Status:** final (Option A approved, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:**
+  - **Freeze now, at `91fe0fd`** (the DEL-1 side-task commit, the last commit before Phase 5), in sub-phase 5a, before any handler moves.
+  - **A new guard `tests/unit/phase4-tests-unchanged.test.js` replaces `tests/unit/phase3-tests-unchanged.test.js`:**
+    - every file in `tests/` that existed at `91fe0fd` must stay byte-identical to it;
+    - the `package.json` scripts must be unchanged since `91fe0fd`;
+    - no test file may skip, mark todo or run only some tests (one named exception, `tests/workos/staging.test.js`, as before). These two checks move over from the old guard.
+  - **The Phase 3 allow-list is emptied** by this baseline: the files it had opened are re-frozen in their `91fe0fd` state, and the list goes away with its file.
+  - **The new allow-list names the kind of change allowed:**
+    - **deleted** (the guard checks the file is absent): `tests/unit/architecture.test.js`, `tests/unit/domain-boundary.test.js`, `tests/unit/layer-rules.test.js` (merged into `tests/unit/layers.test.js`, P5-D5), `tests/unit/phase3-tests-unchanged.test.js` (replaced);
+    - **modified** (excluded from the byte check, each with its reason): `tests/fakes/test-app.js` and `tests/unit/public-collision.test.js` (the wiring of P5-D5 W1);
+    - **floors**: `tests/test-counts.json`, where each floor may only rise against `91fe0fd`.
+  - **The Phase 1-2 guard** (`tests/unit/prior-tests-unchanged.test.js`, `296990d`) stays as it is and separate: it is frozen with no exceptions (P3-C), and merging it would itself be an exception.
+  - Mutation checks (5a): a changed frozen Phase 4 file; a changed re-frozen Phase 3 file (for example `tests/unit/handlers-docs.test.js`); a "deleted" file restored; a floor lowered; a planted skip.
+- **Why:**
+  - AC6: Phase 5 rewrites the handlers, and the Phase 1-4 tests are what prove the observable behaviour did not change; they are guarded during exactly that work.
+  - The P5-D5 requirement: nothing stays unguarded except the two named "modified" files; a "deleted" entry is checked as absent, not excluded.
+  - Same pattern as Phase 4 (frozen against the previous phase's last commit at the start of the phase).
+- **Considered:**
+  - **A: freeze now at `91fe0fd` (chosen).** Advantage: Phase 4 tests guarded during the move; the Phase 3 allow-list disappears. Disadvantage: an allow-list carried through Phase 5.
+  - **B: freeze at the end of Phase 5.** Advantage: an empty allow-list at the freeze. Disadvantages: the Phase 4 tests are unguarded while the handlers move; the Phase 3 allow-list keeps growing.
+  - Merging the Phase 1-2 guard into the new one: one guard file, but it would change a file frozen with no exceptions.
+- **Tradeoff:** an allow-list of two modified files during Phase 5; two guard files (Phase 1-2, Phase 4) instead of one.
+- **Revisit when:** Phase 6 starts (re-baseline at the last Phase 5 commit); a Phase 5 sub-phase must change another prior test file (a new decision).
+
+## P5-D7. P3-A revisit (suite speed)
+
+**Affects:** P3-A; the test runs at the end of each sub-phase. **Status:** final (Option A approved, and every field explained back and confirmed by the architect, 2026-11-22).
+
+- **Choice:** keep `npm test` as it is, with a new trigger (replacing the trigger of the 2026-11-19 revisit).
+- **Why:**
+  - Last full run (DEL-1, 2026-11-22): unit 0.7 s, docs 0.1 s, api 71.7 s, load 348.9 s, stack 989.5 s; about 1411 s (23.5 min). Stack and load are 95% of it.
+  - Speeding them up means touching timing-sensitive tests (failover, monitoring, the 61 s P4-D4 wait) in the phase that must keep them stable (AC6).
+  - Phase 5 adds mostly unit tests (well under 1 s) and a few api tests.
+- **Considered:**
+  - **A: keep, new trigger (chosen).** Advantage: no prior test touched. Disadvantage: about 24 min per full run.
+  - **B: shorten now** (stack files in parallel test projects, or the P4-D4 floor injected in tests). Advantage: a faster run. Disadvantages: flaky timing on one machine, or a changed Phase 4 test and domain constant.
+- **Tradeoff:** about 24 minutes for the full run before each commit.
+- **Revisit when:** a full run passes 30 minutes; the stack group passes 20 minutes; Phase 6 starts; CI becomes the bottleneck.
