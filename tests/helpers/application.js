@@ -20,7 +20,7 @@ function setup() {
     dispatched.push(...events);
     real(events, context);
   };
-  const deps = { documents: storage.documents, revisions: storage.revisions, users: storage.users, now: () => new Date(clock.now()), dispatch };
+  const deps = { documents: storage.documents, revisions: storage.revisions, users: storage.users, sessions: storage.sessions, realtime, now: () => new Date(clock.now()), dispatch };
   let n = 0;
   async function user() {
     n++;

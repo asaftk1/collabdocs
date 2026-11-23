@@ -3,16 +3,17 @@
 // exists once. It returns the use cases and the dispatcher only; the shared steps of documents.js stay
 // internal. Ports are injected (no runtime import of src/infrastructure/).
 //
-// deps: documents, revisions, users (repositories), realtime (the RealtimeGateway, used by the dispatcher
-// only), now () => Date, log (createLog from src/infrastructure/log.js).
+// deps: documents, revisions, users, sessions (repositories), realtime (the RealtimeGateway: the dispatcher's
+// effects and U15's disconnects), now () => Date, log (createLog from src/infrastructure/log.js).
 const { createDispatcher } = require('./dispatcher');
 const documents = require('./documents');
 const sharing = require('./sharing');
 const revisions = require('./revisions');
+const realtime = require('./realtime');
 
 function createApplication(deps) {
   const dispatch = createDispatcher({ realtime: deps.realtime, log: deps.log });
-  const d = { documents: deps.documents, revisions: deps.revisions, users: deps.users, now: deps.now, dispatch };
+  const d = { documents: deps.documents, revisions: deps.revisions, users: deps.users, sessions: deps.sessions, realtime: deps.realtime, now: deps.now, dispatch };
   return {
     listDocuments: documents.listDocuments(d),
     createDocument: documents.createDocument(d),
@@ -27,6 +28,8 @@ function createApplication(deps) {
     listRevisions: revisions.listRevisions(d),
     getRevision: revisions.getRevision(d),
     restoreRevision: revisions.restoreRevision(d),
+    joinDocument: realtime.joinDocument(d),
+    checkLiveAccess: realtime.checkLiveAccess(d),
     dispatch
   };
 }

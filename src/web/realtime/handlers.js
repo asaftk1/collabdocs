@@ -4,8 +4,6 @@
 const { storageCause } = require('../../infrastructure/errors');
 const { readToken, sha256 } = require('../http/middleware/session');
 const { uuidPattern } = require('../ids');
-const { Document } = require('../../domain/document');
-const { AccessLevel } = require('../../domain/access-level');
 const { DomainError } = require('../../domain/errors');
 
 const hashPattern = /^[0-9a-f]{64}$/;
@@ -20,8 +18,10 @@ function sameOrigin(origin, host) {
   }
 }
 
-// sessions, documents: the repositories (src/infrastructure/ports/storage.js); log: src/infrastructure/log.js.
-function createRealtimeHandlers({ sessions, documents, log }) {
+// sessions: the SessionRepository (src/infrastructure/ports/storage.js), for the handshake and the session
+// sweep, which make no domain decision (P5-D5 amendment D1a, as requireUser on HTTP); application: the use
+// cases (src/application/index.js): joinDocument (U14) and checkLiveAccess (U15); log: src/infrastructure/log.js.
+function createRealtimeHandlers({ sessions, application, log }) {
   // Handshake, in the REST status order (P2-D2b): bad Origin, no or malformed cookie -> "unauthorized"
   // without the database; lookup fails -> "unavailable"; no valid session -> "unauthorized".
   async function authenticate(request) {
@@ -44,31 +44,24 @@ function createRealtimeHandlers({ sessions, documents, log }) {
   }
 
   // join { docId } -> { ok: true, canEdit } | { error: "not_found" } | { error: "unavailable" }.
-  // The session is checked again, then the domain decides (P4-D5 socket path): a non-member gets "not_found";
-  // a member joins, and the edit right at join time (canEdit) is stored by the gateway, which acks exactly
-  // { ok: true } (pinned by frozen tests; 4d point 1). Two repository calls: the session, then the document.
-  // A stored row that breaks an invariant is logged (kind="invariant") and answered "not_found": the page
-  // works without real-time, and its GET answers the 500 (P4-D7c 7c-4).
+  // U14 checks the session again, then the domain decides (P4-D5 socket path); the gateway stores canEdit
+  // and acks exactly { ok: true } (pinned by frozen tests; 4d point 1). The one socket mapping (P5-D3):
+  //   not_found, not_member (and a missing session, U14's not_found)  -> { error: "not_found" }
+  //   any other domain error (invalid_stored_state)                   -> "not_found", logged kind="invariant"
+  //   anything else (storage)                                         -> "unavailable", logged kind="storage"
+  // An invariant breach answers "not_found": the page works without real-time, its GET answers the 500.
   async function onJoin(connection, msg) {
     const docId = msg && msg.docId;
     if (typeof docId !== 'string' || !uuidPattern.test(docId)) {
       return { error: 'not_found' };
     }
     try {
-      const session = await sessions.findLive(connection.tokenHash);
-      if (!session) {
-        return { error: 'not_found' };
-      }
-      const state = await documents.load(docId);
-      if (!state) {
-        return { error: 'not_found' };
-      }
-      const doc = Document.load(state);
-      if (!doc.canRead(session.userId)) {
-        return { error: 'not_found' };
-      }
-      return { ok: true, canEdit: doc.canEdit(session.userId) };
+      const { canEdit } = await application.joinDocument({ tokenHash: connection.tokenHash, docId });
+      return { ok: true, canEdit };
     } catch (err) {
+      if (err && (err.code === 'not_found' || err.code === 'not_member')) {
+        return { error: 'not_found' };
+      }
       if (err instanceof DomainError) {
         log.error('stored document breaks an invariant: ' + docId, err, 'invariant');
         return { error: 'not_found' };
@@ -99,6 +92,8 @@ function createRealtimeHandlers({ sessions, documents, log }) {
   // SESSION_SWEEP_MS each replica checks the sessions of its own connections with ONE lookup and
   // disconnects the connections whose session is gone or expired. If the lookup fails, nobody is
   // disconnected (a database outage must not end live editing, P2-D3c).
+  // `gateway` must be the RealtimeGateway the application was built with (server.js and the test app pass
+  // the same object): the session disconnects go through it, U15's through the application's (5d review 2).
   async function sweep(gateway) {
     const connections = gateway.localConnections();
     if (connections.length === 0) {
@@ -117,41 +112,18 @@ function createRealtimeHandlers({ sessions, documents, log }) {
       gateway.disconnectLocal(dead);
       log('info', { msg: 'session sweep', disconnected: dead.length });
     }
-    await sweepAccess(gateway, connections.filter((c) => live.has(c.tokenHash)));
-  }
-
-  // Access re-check (P4-D7c 7c-6 option (b)): an access change normally disconnects the affected sockets on
-  // every replica (disconnectFromDoc through the fan-out). With Redis down that reaches only the local
-  // replica, so the sweep also asks for the current level of every (document, user) pair joined here, in ONE
-  // lookup, and disconnects every connection whose level is gone or whose edit right changed. If the lookup
-  // fails, nobody is disconnected (P2-D3c). This bounds a missed revoke to one sweep interval.
-  async function sweepAccess(gateway, connections) {
-    const pairs = new Map();
-    for (const c of connections) {
-      for (const d of c.docs) pairs.set(d.docId + ' ' + c.userId, { docId: d.docId, userId: c.userId });
-    }
-    if (pairs.size === 0) {
-      return;
-    }
-    const asked = [...pairs.keys()];
-    let rows;
+    // Then the access re-check (U15, P4-D7c 7c-6 (b)), only after the session lookup succeeded: with Redis
+    // down an access change reaches only the local replica, so this bounds a missed revoke to one interval.
+    // A failed lookup disconnects nobody (P2-D3c).
+    let result;
     try {
-      rows = await documents.levelsFor([...pairs.values()]);
+      result = await application.checkLiveAccess({ connections: connections.filter((c) => live.has(c.tokenHash)) });
     } catch (err) {
       log.error('access sweep skipped', storageCause(err), 'storage');
       return;
     }
-    // Matched by position (rows come back in the order asked), never by the returned id's spelling.
-    const level = new Map(asked.map((key, i) => [key, rows[i] ? rows[i].level : undefined]));
-    const stale = connections
-      .filter((c) => c.docs.some((d) => {
-        const current = level.get(d.docId + ' ' + c.userId);
-        return current === null || current === undefined || AccessLevel.allows(current, 'edit') !== d.canEdit;
-      }))
-      .map((c) => c.id);
-    if (stale.length > 0) {
-      gateway.disconnectLocal(stale);
-      log('info', { msg: 'access sweep', disconnected: stale.length });
+    if (result.disconnected > 0) {
+      log('info', { msg: 'access sweep', disconnected: result.disconnected });
     }
   }
 

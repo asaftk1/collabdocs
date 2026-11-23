@@ -25,7 +25,7 @@ const deleted = {
   'tests/unit/phase3-tests-unchanged.test.js': 'replaced by this guard (P5-D6)'
 };
 const modified = {
-  'tests/fakes/test-app.js': 'builds the application and passes it in createApp(deps), as server.js does (P5-D5 W1)',
+  'tests/fakes/test-app.js': 'builds the application and passes it in createApp(deps) and to the real-time handlers, as server.js does (P5-D5 W1, 5c and 5d)',
   'tests/unit/public-collision.test.js': 'its createApp call gets the deps of P5-D5 W1, claim unchanged'
 };
 const floorsFile = 'tests/test-counts.json';

@@ -67,9 +67,10 @@ test('the scan sees the code (it is not passing because it reads nothing)', () =
   assert.deepEqual(libraries('src/infrastructure/adapters/postgres.js'), ['pg']);
   assert.ok(requiresOf('server.js').includes('./src/web/app'));
   assert.match(code(fetchSite), /\bfetch\(/);
-  // Placeholder until 5d (always true today): src/application/ is read when it exists; from 5d this line
-  // requires its files, and P5-D5 mutation check 11 (an empty src/application/) runs then.
-  assert.deepEqual(files.filter((rel) => rel.startsWith('src/application/')), listJs('src/application'));
+  // Since 5d: the scan reads the application layer (P5-D5 mutation check 11: an empty src/application/ fails).
+  const application = files.filter((rel) => rel.startsWith('src/application/')).map((rel) => path.posix.basename(rel)).sort();
+  assert.deepEqual(application, ['dispatcher.js', 'documents.js', 'errors.js', 'index.js', 'mappers.js', 'realtime.js', 'revisions.js', 'sharing.js']);
+  assert.ok(requiresOf('src/application/index.js').includes('./realtime'));
 });
 
 test('AC1: no library outside src/infrastructure/adapters/ (Express only in src/web/app.js); server.js requires no library', () => {
@@ -232,15 +233,6 @@ test('application rule: src/application/ imports only src/application/, src/doma
   assert.deepEqual(found, []);
 });
 
-// Ratchet (architect, 2026-11-22, 5a): the domain imports src/web/ still has on the Phase 4 code. Each entry
-// must still exist (delete it when 5c/5d removes the import); 5d ends with an empty list. Any other import
-// is caught from 5a on.
-// 5c removed the two src/web/http/routes/docs.js entries (the routes now call use cases).
-const webDomainRatchet = [
-  'src/web/realtime/handlers.js requires src/domain/document',
-  'src/web/realtime/handlers.js requires src/domain/access-level'
-];
-
 // Web rule: no adapters, no ports, from the infrastructure only errors and log, from the domain only errors.
 function webViolations(rel, source) {
   return targetsOf(rel, source).filter((t) =>
@@ -259,9 +251,8 @@ test('web rule: src/web/ imports no adapters or ports, and from the domain only 
   ]);
   const web = listJs('src/web');
   assert.ok(web.length >= 10, 'files scanned: ' + web.length);
-  const found = web.flatMap((rel) => webViolations(rel, code(rel)));
-  assert.deepEqual(found.filter((v) => !webDomainRatchet.includes(v)), []);
-  assert.deepEqual(webDomainRatchet.filter((v) => !found.includes(v)), [], 'a ratchet entry no longer needed: delete it');
+  // The 5a ratchet of Phase 4 domain imports ended empty in 5d and was removed (P5-D5 amendment).
+  assert.deepEqual(web.flatMap((rel) => webViolations(rel, code(rel))), []);
 });
 
 test('composition rule: only server.js imports src/infrastructure/adapters/', () => {

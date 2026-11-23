@@ -47,6 +47,7 @@ async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
     documents: storage.documents,
     revisions: storage.revisions,
     users: storage.users,
+    sessions: storage.sessions,
     realtime,
     now: () => new Date(clock.now()),
     log
@@ -70,7 +71,7 @@ async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
-  const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, documents: storage.documents, log });
+  const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log });
   realtime.attach(server, realtimeHandlers);
   const base = 'http://127.0.0.1:' + server.address().port;
 

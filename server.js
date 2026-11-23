@@ -72,7 +72,6 @@ const storage = createPostgresStorage({
 const redis = config.redisUrl ? setupRedis(config.redisUrl, { log, metrics }) : null;
 const realtime = createSocketIoGateway({ fanout: redis });
 const identity = createWorkosProvider({ ...config.workos, metrics });
-const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, documents: storage.documents, log });
 metrics.connectionSource(() => realtime.connectionCount());
 metrics.poolWaitingSource(() => storage.poolWaiting());
 
@@ -81,6 +80,7 @@ const application = createApplication({
   documents: storage.documents,
   revisions: storage.revisions,
   users: storage.users,
+  sessions: storage.sessions,
   realtime,
   now: () => new Date(),
   log
@@ -88,6 +88,9 @@ const application = createApplication({
 const auth = createAuthService({
   storage, users: storage.users, sessions: storage.sessions, identity, realtime, publicOrigin: config.publicOrigin
 });
+
+// Real-time handlers (P5-D5 amendment D1a): the handshake and the session sweep, plus U14 and U15.
+const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log });
 
 // ----- 4. createApp(deps) -----
 const app = createApp({
