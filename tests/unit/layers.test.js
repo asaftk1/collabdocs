@@ -235,9 +235,8 @@ test('application rule: src/application/ imports only src/application/, src/doma
 // Ratchet (architect, 2026-11-22, 5a): the domain imports src/web/ still has on the Phase 4 code. Each entry
 // must still exist (delete it when 5c/5d removes the import); 5d ends with an empty list. Any other import
 // is caught from 5a on.
+// 5c removed the two src/web/http/routes/docs.js entries (the routes now call use cases).
 const webDomainRatchet = [
-  'src/web/http/routes/docs.js requires src/domain/document',
-  'src/web/http/routes/docs.js requires src/domain/revision',
   'src/web/realtime/handlers.js requires src/domain/document',
   'src/web/realtime/handlers.js requires src/domain/access-level'
 ];

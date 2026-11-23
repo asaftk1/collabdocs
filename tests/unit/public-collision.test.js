@@ -11,21 +11,24 @@ const { createLog } = require('../../src/infrastructure/log');
 const { createMemoryStorage } = require('../fakes/memory-storage');
 const { createMemoryRealtime } = require('../fakes/memory-realtime');
 const { createMemoryIdentity } = require('../fakes/memory-identity');
+const { createApplication } = require('../../src/application');
+const { createAuthService } = require('../../src/infrastructure/auth-service');
 
 const publicDir = path.join(__dirname, '..', '..', 'public');
 
 function routePaths() {
   const storage = createMemoryStorage();
+  const realtime = createMemoryRealtime();
+  const log = createLog({ instance: 'unit', write: () => {} });
   const app = createApp({
     config: { instance: 'unit', staticDir: publicDir, secureCookie: false, publicOrigin: 'http://localhost:3000' },
-    log: createLog({ instance: 'unit', write: () => {} }),
+    log,
     metrics: { recordHttp() {}, recordLogin() {}, recordWorkosCall() {}, countError() {}, render: async () => ({}) },
     storage,
-    documents: storage.documents,
     sessions: storage.sessions,
-    users: storage.users,
-    realtime: createMemoryRealtime(),
-    identity: createMemoryIdentity()
+    // P5-D5 W1: the deps createApp takes since Phase 5; this test reads the route list only.
+    application: createApplication({ documents: storage.documents, revisions: storage.revisions, users: storage.users, realtime, now: () => new Date(), log }),
+    auth: createAuthService({ storage, users: storage.users, sessions: storage.sessions, identity: createMemoryIdentity(), realtime, publicOrigin: 'http://localhost:3000' })
   });
   return [...new Set(app._router.stack.filter((layer) => layer.route).map((layer) => layer.route.path))];
 }

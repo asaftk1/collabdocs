@@ -1,17 +1,18 @@
 const { AppError, NotFoundError, ConflictError, StorageUnavailableError } = require('../../../infrastructure/errors');
 const { DomainError } = require('../../../domain/errors');
+const { ApplicationError } = require('../../../application/errors');
 
 // Unexpected errors keep the two Phase 2 paths (P3-D3, 3b-A):
 // 1. route(): an unknown rejection inside an async route handler is storage trouble -> StorageUnavailableError
 //    (503 "Storage unavailable", app_errors_total{kind="storage"}), as the Phase 2 handle() did;
 // 2. errorMapper(): anything else unknown that reaches it -> 500 "Internal error" (kind="unhandled").
 
-// Wraps an async route handler: typed errors (and the domain's errors, Phase 4) pass through unchanged,
-// anything else becomes storage trouble.
+// Wraps an async route handler: typed errors (the domain's errors since Phase 4, the application's since
+// Phase 5, P5-D3 amendment B1) pass through unchanged, anything else becomes storage trouble.
 function route(fn) {
   return (req, res, next) => {
     Promise.resolve(fn(req, res)).catch((err) => {
-      next(err instanceof AppError || err instanceof DomainError ? err : new StorageUnavailableError(err));
+      next(err instanceof AppError || err instanceof DomainError || err instanceof ApplicationError ? err : new StorageUnavailableError(err));
     });
   };
 }
@@ -23,6 +24,7 @@ function route(fn) {
 const domainStatus = {
   not_member: () => new NotFoundError(),
   forbidden: () => new AppError(403, { error: 'Forbidden' }),
+  // No saveConflict here: U4 and U13 turn stale_version into the application conflict first (M1 lives there).
   stale_version: (err) => new ConflictError(err.details.currentVersion),
   limit_reached: () => new StorageUnavailableError(new Error('integer out of range'))
 };
@@ -35,6 +37,19 @@ function fromDomain(err, req, reqLog) {
   }
   return domainStatus[err.code] ? domainStatus[err.code](err) : new AppError(400, { error: err.message });
 }
+
+// Phase 5 (P5-D3): the application's codes, in the same table style. A conflict that carries `shared`
+// (only SaveDocument, U4) feeds the conflict metric through res.locals (M1); a restore's does not.
+const applicationStatus = {
+  not_found: () => new NotFoundError(),
+  revision_not_found: () => new AppError(404, { error: 'Revision not found' }),
+  conflict: (err, res) => {
+    if (err.details.shared !== undefined) {
+      res.locals.saveConflict = { shared: err.details.shared };
+    }
+    return new ConflictError(err.details.currentVersion);
+  }
+};
 
 // Body-parser errors: a plain JSON 400/413, never an HTML page with a stack trace.
 function bodyParserError(err) {
@@ -54,6 +69,8 @@ function errorMapper({ log }) {
     const reqLog = res.locals.log || log;
     if (err instanceof DomainError) {
       err = fromDomain(err, req, reqLog);
+    } else if (err instanceof ApplicationError) {
+      err = applicationStatus[err.code](err, res);
     }
     if (err instanceof StorageUnavailableError) {
       // Logged and counted even when the answer was already sent, as in Phase 2.

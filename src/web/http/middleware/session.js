@@ -2,8 +2,8 @@ const crypto = require('node:crypto');
 const { UnauthenticatedError, toStorageError } = require('../../../infrastructure/errors');
 
 // Sessions (P2-D2, P2-D2b): a random 32-byte token in an HttpOnly cookie; only its SHA-256 hash is stored.
-// No passwords are stored here: WorkOS proves identity (P2-E13).
-const sessionMaxAgeSeconds = 7 * 24 * 60 * 60;
+// No passwords are stored here: WorkOS proves identity (P2-E13). Since Phase 5 (P5-D5 amendment C1) the
+// session row is created by AuthService (src/infrastructure/auth-service.js); this file sets the cookie.
 const tokenPattern = /^[0-9a-f]{64}$/;
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -32,11 +32,9 @@ function readToken(req) {
 function createSessions({ sessions, secureCookie }) {
   const cookieSuffix = secureCookie ? '; Secure' : '';
 
-  // workosSessionId: the WorkOS session behind this one, for the logout URL (C14).
-  async function startSession(res, userId, workosSessionId = null) {
-    const token = crypto.randomBytes(32).toString('hex');
-    await sessions.create({ tokenHash: sha256(token), userId, maxAgeSeconds: sessionMaxAgeSeconds, workosSessionId });
-    res.append('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAgeSeconds}${cookieSuffix}`);
+  // The token and its max age come from AuthService.completeLogin, which stored the session row.
+  function setSessionCookie(res, token, maxAgeSeconds) {
+    res.append('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${cookieSuffix}`);
   }
 
   function clearSessionCookie(res) {
@@ -63,7 +61,7 @@ function createSessions({ sessions, secureCookie }) {
     );
   }
 
-  return { startSession, clearSessionCookie, requireUser, cookieSuffix };
+  return { setSessionCookie, clearSessionCookie, requireUser, cookieSuffix };
 }
 
-module.exports = { createSessions, readCookie, readToken, sha256, sessionMaxAgeSeconds };
+module.exports = { createSessions, readCookie, readToken, sha256 };

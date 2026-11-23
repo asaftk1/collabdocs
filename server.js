@@ -8,6 +8,8 @@ const http = require('http');
 const path = require('path');
 const { createApp } = require('./src/web/app');
 const { createLog } = require('./src/infrastructure/log');
+const { createAuthService } = require('./src/infrastructure/auth-service');
+const { createApplication } = require('./src/application');
 const { createMetrics } = require('./src/infrastructure/adapters/prometheus');
 const { createWorkosProvider } = require('./src/infrastructure/adapters/workos');
 const { createPostgresStorage } = require('./src/infrastructure/adapters/postgres');
@@ -74,17 +76,28 @@ const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, do
 metrics.connectionSource(() => realtime.connectionCount());
 metrics.poolWaitingSource(() => storage.poolWaiting());
 
+// The application layer (P5-D5 W1): the use cases and the dispatcher, built once; and the AuthService.
+const application = createApplication({
+  documents: storage.documents,
+  revisions: storage.revisions,
+  users: storage.users,
+  realtime,
+  now: () => new Date(),
+  log
+});
+const auth = createAuthService({
+  storage, users: storage.users, sessions: storage.sessions, identity, realtime, publicOrigin: config.publicOrigin
+});
+
 // ----- 4. createApp(deps) -----
 const app = createApp({
   config,
   log,
   metrics,
   storage,
-  documents: storage.documents,
   sessions: storage.sessions,
-  users: storage.users,
-  realtime,
-  identity
+  application,
+  auth
 });
 
 // ----- 5. Real-time, attached to the HTTP server -----

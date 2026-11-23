@@ -15,11 +15,12 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   config   { instance, staticDir, secureCookie, publicOrigin }
 //   log      createLog(...) from src/infrastructure/log.js
 //   metrics  recordHttp, recordLogin, recordWorkosCall, countError, render (P3-D2 metrics API)
-//   storage  { ping(), close() } and the three repositories (src/infrastructure/ports/storage.js):
-//   documents, sessions, users
-//   realtime the RealtimeGateway (src/infrastructure/ports/realtime.js): "saved" and the logout disconnect
-//   identity the IdentityProvider (src/infrastructure/ports/identity.js): login, callback, logout URLs
-//   clock    optional { now() } in milliseconds; defaults to Date.now
+//   storage     { ping(), close() } for /healthz (src/infrastructure/ports/storage.js)
+//   sessions    the SessionRepository, for the session check of the pipeline
+//   application the use cases from createApplication (src/application/index.js, P5-D5 W1)
+//   auth        the AuthService (src/infrastructure/auth-service.js): login, callback, logout, me
+//   clock       optional { now() } in milliseconds; defaults to Date.now (the ops routes' uptime)
+// Route handlers receive use cases and services only, never a repository (Phase 5 FR2).
 //
 // Middleware pipeline (P3-D3), in this order:
 //   1 request context (request ID, X-Request-Id header, start time)
@@ -30,7 +31,7 @@ const { registerDocRoutes } = require('./http/routes/docs');
 //   6 error mapper
 // Unknown paths keep Express's default 404.
 function createApp(deps) {
-  const { config, log, metrics, storage, documents, sessions: sessionStore, users, realtime, identity } = deps;
+  const { config, log, metrics, storage, sessions: sessionStore, application, auth } = deps;
   const now = deps.clock ? () => deps.clock.now() : Date.now;
   const startedAt = now();
 
@@ -48,20 +49,12 @@ function createApp(deps) {
   app.use(express.static(config.staticDir));
 
   registerOpsRoutes(app, { storage, metrics, stats, instance: config.instance, startedAt, now });
-  registerAuthRoutes(app, {
-    storage,
-    users,
-    sessionStore,
-    realtime,
-    identity,
-    sessions,
-    publicOrigin: config.publicOrigin
-  });
+  registerAuthRoutes(app, { auth, sessions });
 
   // Every document route needs a session, checked before any validation (C1). JSON bodies are parsed
   // after the session check, so a bad body never answers before the 401 of the status order.
   app.use('/api/docs', sessions.requireUser, requireJson, express.json());
-  registerDocRoutes(app, { documents, revisions: storage.revisions, users, realtime, now: () => new Date(now()) });
+  registerDocRoutes(app, { application });
 
   app.use(errorMapper({ log }));
   return app;

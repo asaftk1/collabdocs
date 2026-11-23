@@ -1,5 +1,7 @@
 // Starts createApp(deps) with the in-memory implementations on 127.0.0.1 inside the test process
 // (P3-D4: nothing outside the process is reached). Shared by the unit handler and middleware tests.
+// Phase 5 (P5-D5 W1): builds the application and the AuthService and passes them in createApp(deps), as
+// server.js does. The fake clock start and the user emails stay as they are (the golden tests use them).
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createApp } = require('../../src/web/app');
@@ -8,6 +10,8 @@ const { createMemoryStorage, createFakeClock } = require('./memory-storage');
 const { createMemoryRealtime } = require('./memory-realtime');
 const { createMemoryIdentity } = require('./memory-identity');
 const { createRealtimeHandlers } = require('../../src/web/realtime/handlers');
+const { createApplication } = require('../../src/application');
+const { createAuthService } = require('../../src/infrastructure/auth-service');
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -38,21 +42,29 @@ async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
     ...(identityWaitMs === undefined ? {} : { waitMs: identityWaitMs }),
     ...(identityRealWaitMs === undefined ? {} : { realWaitMs: identityRealWaitMs })
   });
+  const publicOrigin = 'http://localhost:3000';
+  const application = createApplication({
+    documents: storage.documents,
+    revisions: storage.revisions,
+    users: storage.users,
+    realtime,
+    now: () => new Date(clock.now()),
+    log
+  });
+  const auth = createAuthService({ storage, users: storage.users, sessions: storage.sessions, identity, realtime, publicOrigin });
   const app = createApp({
     config: {
       instance: 'unit',
       staticDir: path.join(__dirname, '..', '..', 'public'),
       secureCookie: false,
-      publicOrigin: 'http://localhost:3000'
+      publicOrigin
     },
     log,
     metrics,
     storage,
-    documents: storage.documents,
     sessions: storage.sessions,
-    users: storage.users,
-    realtime,
-    identity,
+    application,
+    auth,
     clock
   });
   const server = await new Promise((resolve) => {

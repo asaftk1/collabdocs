@@ -30,7 +30,7 @@ function createDispatcher({ realtime, log }) {
       try {
         effect(event, context);
       } catch (err) {
-        log.error('effect failed: ' + event.type + ' on document ' + event.docId, err);
+        log.error('effect failed: ' + event.type + ' on document ' + event.docId, err, 'unhandled'); // counted (P5-D4 amendment)
       }
     }
   };
