@@ -12,7 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4, approved by the Software Architect on 2026-11-20 (4e, Sequential Pipeline: approved before `phase4-summary.md` was written).** **Updated 2026-11-22 for the UI look side task (between Phase 4 and Phase 5), approved by the Software Architect: one node, `app.css`.** **Updated 2026-11-22 for the source-tree side task (SRC-D1), approved by the Software Architect: the subgraph titles carry the new paths (`src/web/`, `src/infrastructure/ports/`, `src/infrastructure/adapters/`); no node or edge changed; it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).** It replaces the Phase 3 as-built diagram (approved 2026-11-17; in git history, commit `d651e63`). It was checked against the code at `a8518d7` (every `require` of `src/domain/` in `src/`, `src/ports/`, `src/adapters/`, `server.js`, `public/`, `db/migrations/` 001-005, `nginx/nginx.conf`, `scripts/wipe-data.sh`), not copied from the approved Phase 4 target (`phase4-plan.md` section 6); the differences from that target are listed below. At the end of Phase 4 it parsed and rendered with Mermaid 10.9.1 (34 nodes, 45 edges; the Phase 4 target had 34 and 44, the extra edge is the sweep's use of `AccessLevel`). With `app.css` it parses and renders with Mermaid 10.9.1 (35 nodes, 45 edges; checked 2026-11-22).
+**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4 + 5, approved by the Software Architect on 2026-11-23 (5e, Sequential Pipeline: approved before `phase5-summary.md` was written).** It parses and renders with Mermaid 10.9.1 (40 nodes, 54 edges, 11 subgraphs; checked 2026-11-23). **Updated 2026-11-23 after the 5e review, approved by the Software Architect:** the edge `real-time handlers -> RealtimeGateway` ("session sweep: disconnectLocal") was added, so the as-built matches the code (`sweep(gateway)` lists and disconnects connections through the gateway; the Phase 4 diagram lacked it too), and the legend's side-effect sentence was corrected (the session sweep, U15 and logout disconnect directly, not through the dispatcher). It replaces the Phase 4 as-built diagram (approved 2026-11-20, updated 2026-11-22 for UI-D1 and SRC-D1; in git history, commit `78c0100`). It was checked against the code at `78c0100` (every `require` in `server.js`, `src/application/`, `src/web/`, `src/infrastructure/auth-service.js`), not copied from the approved Phase 5 target (`phase5-plan.md` section 10); the differences from that target are listed below.
 
 ```mermaid
 flowchart TB
@@ -38,22 +38,29 @@ flowchart TB
   end
 
   subgraph APP["Application: app1 + app2 (same image, Node 22, stateless)"]
-    root["server.js: composition root<br/>builds adapters, createApp(deps)<br/>60 s sweep timer"]
+    root["server.js: composition root<br/>builds adapters, createApplication,<br/>AuthService, real-time handlers,<br/>createApp(deps); 60 s sweep timer"]
     subgraph WEB["Web layer: src/web (app.js, http, realtime)"]
-      mw["Middleware pipeline 1-6<br/>6 error mapper: + DomainError code<br/>to 404 / 403 / 400 / 409 / 503 / 500"]
-      routes["Route handlers: load, build Document,<br/>ask the domain, write (no permission rule)<br/>+ access, access/me, revisions, restore"]
-      rth["Real-time handlers<br/>join asks the domain, edit right stored<br/>Viewer edits dropped<br/>sweep: sessions + access (one lookup)"]
+      mw["Middleware pipeline 1-6<br/>route() passes ApplicationError<br/>6 error mapper: one table, DomainError<br/>+ ApplicationError codes (bodies unchanged);<br/>sets saveConflict"]
+      routes["Route handlers: input-format checks,<br/>one call (use case or AuthService),<br/>return the output; no repository"]
+      rth["Real-time handlers<br/>handshake, edit relay (no load)<br/>join: U14, errors mapped to acks<br/>sweep: sessions, then U15"]
+    end
+    subgraph APL["Application layer: src/application (imports application, domain, node:crypto only)"]
+      uc["Use cases U1-U15 (index.js: createApplication)<br/>documents, sharing, revisions, realtime<br/>plain input; load, ask the domain, save,<br/>pull events after the write resolved"]
+      map["mappers.js<br/>6 response DTOs"]
+      disp["dispatcher.js<br/>event to effect: saved broadcast,<br/>disconnectFromDoc; a failed effect<br/>logged, counted kind unhandled"]
+      aerr["errors.js<br/>ApplicationError: not_found,<br/>revision_not_found, conflict"]
     end
     subgraph DOM["Domain layer: src/domain (no imports outside, no globals)"]
       dagg["Document aggregate (root)<br/>title, content, version, owner,<br/>grants (max 50), revision summary<br/>can(), save, share, unshare, leave,<br/>restore, delete, toRecord"]
       ragg["Revision aggregate<br/>append-only, (document, number)"]
-      dvo["Title, AccessLevel (value objects)<br/>7 domain events (pullEvents, not consumed)<br/>DomainError (13 codes)"]
+      dvo["Title, AccessLevel (value objects)<br/>7 domain events (pulled by use cases<br/>after the write resolved)<br/>DomainError (13 codes)"]
     end
     subgraph PORTS["Abstraction layer: src/infrastructure/ports (plain data)"]
       repo["Document / Revision / Session / User<br/>repositories: load, saveContent,<br/>changeAccess, listForUser, levelsFor, ..."]
       gw["RealtimeGateway<br/>+ disconnectFromDoc"]
       idp["IdentityProvider"]
     end
+    authsvc["src/infrastructure/auth-service.js<br/>AuthService: login state, callback<br/>(creates our session row), logout, me"]
     subgraph ADP["Adapters: src/infrastructure/adapters (the only library imports)"]
       pga["postgres.js<br/>pg Pool, max 20 per replica<br/>one-statement save (CTE)<br/>grant changes: FOR UPDATE"]
       sio["socketio.js<br/>rooms per document, document + user,<br/>and session; lower-case document ids"]
@@ -93,18 +100,27 @@ flowchart TB
   nginx -- "HTTP, load-balanced" --> mw
   nginx -- "WebSocket, load-balanced" --> sio
   root -- "createApp(deps)" --> mw
+  root -- "timer: sweep" --> rth
   mw --> routes
-  routes -- "build, ask, write back" --> dagg
-  rth -- "build, canRead, canEdit" --> dagg
-  rth -- "sweep: edit right of a level" --> dvo
   mw -- "maps DomainError codes" --> dvo
+  mw -- "maps ApplicationError codes" --> aerr
+  routes -- "one call, plain input" --> uc
+  routes -- "auth routes" --> authsvc
+  rth -- "join: U14; sweep: U15" --> uc
+  uc -- "load, ask, pull events" --> dagg
+  uc -- "plain data" --> repo
+  uc --> map
+  uc -- "events + write result" --> disp
+  disp -- "saved, disconnectFromDoc" --> gw
+  uc -- "U15: disconnectLocal" --> gw
+  authsvc --> idp
+  authsvc -- "users, sessions, ping" --> repo
+  authsvc -- "logout: disconnectSession" --> gw
   dagg -- "creates" --> ragg
   dagg --> dvo
-  routes -- "plain data" --> repo
-  routes -- "saved, disconnectFromDoc" --> gw
-  routes --> idp
   sio -- "events" --> rth
-  rth -- "plain data" --> repo
+  rth -- "session sweep: disconnectLocal" --> gw
+  rth -- "sessions: handshake, session sweep" --> repo
   repo -. "implemented by" .-> pga
   gw -. "implemented by" .-> sio
   idp -. "implemented by" .-> wos
@@ -134,6 +150,9 @@ flowchart TB
   classDef p1c fill:#e6f4ea,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
   classDef p2ec fill:#efe4fb,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
   classDef p3c fill:#d9f2ef,stroke:#b3261e,stroke-width:3px,stroke-dasharray:6 4,color:#000
+  classDef p5 fill:#ffffff,stroke:#000000,stroke-width:4px,color:#000
+  classDef p3c5 fill:#d9f2ef,stroke:#000000,stroke-width:4px,stroke-dasharray:3 3,color:#000
+  classDef p4c5 fill:#fde2e2,stroke:#000000,stroke-width:4px,stroke-dasharray:3 3,color:#000
   classDef ui fill:#fff5d6,stroke:#a36a00,stroke-width:3px,color:#000
   class idx p0
   class login,redis,prom,am,graf,operator p2
@@ -141,28 +160,28 @@ flowchart TB
   class backup,dumps p1
   class wos,idp,rfo p3
   class css ui
-  class share,hist,dagg,ragg,dvo p4
+  class share,hist,dagg,ragg p4
   class doc p0c
   class nginx,pg,schema p1c
   class wipe p2ec
-  class root,mw,routes,rth,repo,gw,pga,sio,pma p3c
+  class repo,gw,pga,sio,pma p3c
+  class uc,map,disp,aerr,authsvc p5
+  class root,mw,routes,rth p3c5
+  class dvo p4c5
 ```
 
 **Legend:**
-- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, **red new in Phase 4**. **Red dashed border on an earlier fill = changed in Phase 4** (what changed is the "+" line in the node).
-- **Yellow = the UI look side task** (2026-11-22): `public/app.css`, the one shared stylesheet (UI-D1, UI-D2). No arrows: every page links it, and five "uses" arrows would add only clutter.
-- Dotted arrows "implemented by" = an interface (`src/infrastructure/ports/`) and its production adapter (`src/infrastructure/adapters/`, P3-D2). Solid arrows = calls or protocols.
-- The domain is called by the web layer only (routes, real-time handlers, and the error mapper for `DomainError` codes); ports and adapters never import it (P4-D7a, P4-D7b 7b-1; since 2026-11-22 checked by `tests/unit/layer-rules.test.js`, SRC-D1). Handlers never pull domain events (P4-D6 6d); only the domain unit tests do.
-- `index.html` is drawn unchanged: its code did not change; the list it shows now includes shared documents because `GET /api/docs` does (P4-D7c 7c-1).
-- **Differences from the approved Phase 4 target (`phase4-plan.md` section 6), all approved during the sub-phases:**
-  - Domain API: `Document.create({ id, title, creatorId, now })` and a read-only `toRecord()`, so `src/http/` never names the owner field (4c review A).
-  - Storage port: `levelsFor` added for the sweep's one access lookup (4d point 3); `poolWaiting()` for the gauge (4b point 5); every owner-conditioned Phase 3 method removed (`list(where)`, `updateWhere`, `deleteWhere` in 4c; `findOne` in 4d).
-  - Real time: a room per document and user (`doc:<id>:user:<userId>`) for one user's disconnect, joined before the access check; one canonical lower-case document id for rooms, rights and relays; the edit right comes back from `onJoin` and is stored by the gateway, which still acks exactly `{ ok: true }` (4d points 1, 2 and review 1, 2).
-  - The real-time handlers use the domain's `AccessLevel` in the sweep (the edit right of a level), an edge the target did not draw.
-  - `saved` with `restored: true` is sent by the restore route, built in 4c instead of 4d (4c point 5).
-  - Client: R9 asks `access/me` after the Phase 2 load steps and before joining (frozen draft test); `history.html` restores with the version it read when opened (P4-D4 4b; 4d review 3).
-  - Error handling: a join on a stored row that breaks an invariant answers `not_found` (kind `invariant`); `app_errors_total{kind="invariant"}` appears on its first occurrence only (4c point 4).
-  - nginx: the share limit also covers the `/_replica` paths.
+- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, red Phase 4. Red dashed border on an earlier fill = changed in Phase 4 (the "+" line in the node).
+- **Phase 5: white fill with a thick black border = new in Phase 5** (the application layer and AuthService). **Thick black dashed border on an earlier fill = changed in Phase 5** (`server.js`, the middleware pipeline and error mapper, the route handlers, the real-time handlers, the domain events now pulled).
+- Yellow = the UI look side task (2026-11-22): `public/app.css` (UI-D1, UI-D2). No arrows: every page links it.
+- Dotted arrows "implemented by" = an interface (`src/infrastructure/ports/`) and its production adapter (P3-D2). Solid arrows = calls or protocols.
+- **Layer rules, all checked by `tests/unit/layers.test.js` (P5-D5):** the domain imports nothing outside `src/domain/`; the application imports only `src/application/`, `src/domain/` and `node:crypto` (ports are injected); the web layer imports the application, `src/infrastructure/errors.js` and `log.js`, and from the domain only `errors.js`; infrastructure imports nothing from web, domain or application; only `server.js` imports adapters. Since Phase 5 no handler calls the domain or a document repository, and the effects of domain events come from the dispatcher (P5-D4); the session sweep, U15 and logout disconnect directly (no event behind them, P5-D4's list of effects without an event).
+- **Differences from the approved Phase 5 target (`phase5-plan.md` section 10), all approved during the sub-phases:**
+  - The sweep timer calls the real-time handlers, which run the session sweep and then U15 only after a successful session lookup (P5-D5 amendment D1a, P5-D1 amendment D2a): the edge "timer: U15" from `server.js` became "timer: sweep" to the real-time handlers, and "join: U14; sweep: U15" from them to the use cases. U15 returns how many sockets it disconnected; the handlers write the log lines.
+  - `createApplication` lives in `src/application/index.js` (P5-D5 amendment A1), an eighth file; `realtime.js` makes nine counting `index.js`, which the node names.
+  - AuthService also creates our session row (P5-D5 amendment C1) and does the logout `disconnectSession`; two edges the target did not draw (to the session repository with `ping`, and to the gateway).
+  - `route()` lets `ApplicationError` through (P5-D3 amendment B1); a failed effect is counted as kind `unhandled` (P5-D4 amendment).
+  - The real-time handlers keep the session repository for the handshake and the session sweep (D1a), drawn with its label.
 - Not shown (as before): in-memory implementations, contract tests, test helpers and guards (`tests/`, never shipped); cross-cutting `src/infrastructure/errors.js`, `src/infrastructure/log.js`, `src/web/ids.js`; `scripts/init-schema.js`; the `/_replica` test paths; `tests/compose.test.yml`.
 
 ---
@@ -3072,7 +3091,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
 
 # Phase 5: Application layer (use cases, DTOs, error mapping, consuming domain events)
 
-**Status: Phase 5 plan approved (2026-11-22); implementation not started.** Plan, audit and option analysis: `phase5-plan.md` (the D1 audit of every handler, three independent perspectives: strict DDD, smallest diff, testability). Decision order approved 2026-11-22: P5-D1 use case boundaries, P5-D2 DTOs, P5-D3 error mapping, P5-D4 side-effect coordination (including phantom events / outbox and the P4-D5 5a exception), P5-D5 `src/application/` and the merged import-rule test, P5-D6 freezing the Phase 4 test files (after P5-D5), P5-D7 P3-A revisit.
+**Status: Phase 5 complete (2026-11-23):** plan `761d394`, 5a `3113e16`, 5b `e554fdf`, 5c `49e6145`, 5d `78c0100`, 5e (verification and documents) committed when the architect says so. Summary for Phase 6: `phase5-summary.md`. **Originally:** Phase 5 plan approved (2026-11-22). Plan, audit and option analysis: `phase5-plan.md` (the D1 audit of every handler, three independent perspectives: strict DDD, smallest diff, testability). Decision order approved 2026-11-22: P5-D1 use case boundaries, P5-D2 DTOs, P5-D3 error mapping, P5-D4 side-effect coordination (including phantom events / outbox and the P4-D5 5a exception), P5-D5 `src/application/` and the merged import-rule test, P5-D6 freezing the Phase 4 test files (after P5-D5), P5-D7 P3-A revisit.
 - Fields marked **DRAFT** are not final until the architect confirms they can explain them.
 - In Phase 5 documents, FRn/NFRn/ACn mean Phase 5 ids; earlier ids carry their prefix (P2-, P3-, P4-).
 
@@ -3307,6 +3326,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
 - **Revisit when:** the first durable consumer appears (emails, audit, search); an effect becomes slow or needs a retry; the map passes about 10 handlers or a separate team owns handlers; write p95 roughly doubles in the paired runs; CQRS or event sourcing is adopted (Phase 6 analysis).
 - **Amendment (2026-11-22, approved by the Software Architect after 5b): a failed effect is counted.** The dispatcher logs a failed effect with `log.error(..., 'unhandled')`, so it counts in `app_errors_total` with the existing kind `unhandled`. **Reason:** in Phase 4 a synchronous throw after the commit reached `route()` and was counted (as `storage`, with a 503); the deliberate change to a 200 answer must not also make the failure invisible to alerting. No new metric label, so no metric contract change. Proof: `tests/unit/effect-error.test.js` (a save whose broadcast throws answers 200, one log line, `errorKinds() == ['unhandled']`, the write stored; the same for a delete whose disconnect throws, 204), with mutation checks (the kind dropped; the catch removed).
 - **Note (2026-11-23, accepted by the Software Architect after the 5c review):** an effect-error log line carries no `requestId`: the dispatcher logs with the application's `log`, not the request's (the Phase 4 503 path logged with the request ID). Accepted, because passing the request log would add a field to every use-case input, for effects that run after the answer anyway.
+- **Measurement (2026-11-23, accepted by the Software Architect in 5e):** paired write p95, one session, alternating A/B three times each (A = `91fe0fd`, Phase 4 as built; B = `78c0100`, Phase 5 as built; the frozen load test, 60 s `writeLatencyMs.p95`): 100 writes/s A 9.4, 9.6, 9.5 ms / B 9.3, 9.7, 9.3 ms, medians 9.5 -> 9.3 ms (**0.98x**); 400 writes/s A 10.2, 11.0, 10.5 ms / B 10.6, 11.3, 10.0 ms, medians 10.5 -> 10.6 ms (**1.01x**). All runs passed with no 5xx and no failed request. The difference is within run-to-run noise; P4-D5's "roughly doubles" trigger is far away. This measures all of Phase 5 together; the dispatcher's share cannot be isolated.
 
 ## P5-D5. `src/application/` and the import rule
 
@@ -3391,7 +3411,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - the scans still see only literal `require` calls (computed requires and dynamic imports are left to review).
 - **Revisit when:** a resource file passes about 300 lines or a use case needs its own collaborators (split as in L1); a second entry point appears (it gets its own composition root); the project moves to ES modules or TypeScript (replace the scans, for example with a dependency checker); the web layer needs another domain file; the application layer needs another built-in.
 - **Amendment (2026-11-22, approved by the Software Architect in 5a): the web rule starts with a ratchet list.** On the Phase 4 code `src/web/` still imports four domain files (`routes/docs.js` -> `document`, `revision`; `realtime/handlers.js` -> `document`, `access-level`), which go away only in 5c and 5d, while 5a must pass on that code. `tests/unit/layers.test.js` lists exactly these four imports; any other domain import in `src/web/` fails from 5a on, and each listed entry must still exist (a stale entry fails too), so it is deleted when its import is removed. **5d ends with an empty list.** Mutation check 5 uses `routes/auth.js` (which imports no domain file), and an extra check removes a listed import and sees the stale entry fail. Mutation check 11 (an empty `src/application/` fails the self-check) cannot run before the folder exists; it moves to 5d, where the self-check starts requiring the application files.
-- **Amendment (2026-11-22, approved by the Software Architect in the 5c plan, A1): `createApplication` lives in `src/application/index.js`.** `server.js` and `tests/fakes/test-app.js` call this one function, so the list of use cases exists once; it returns the 13 use cases and the dispatcher only, so the shared steps that `documents.js` exports stay internal (`tests/unit/route-shape.test.js` checks the exported keys). **Tradeoff:** an eighth file in L2 (a ninth with `realtime.js` in 5d). Considered: `server.js` building each use case (the list repeated in `test-app.js`, where the two can drift); inside `dispatcher.js` or `documents.js` (two concerns in one file).
+- **Amendment (2026-11-22, approved by the Software Architect in the 5c plan, A1): `createApplication` lives in `src/application/index.js`.** `server.js` and `tests/fakes/test-app.js` call this one function, so the list of use cases exists once; it returns the 13 use cases (15 after 5d) and the dispatcher only, so the shared steps that `documents.js` exports stay internal (`tests/unit/route-shape.test.js` checks the exported keys). **Tradeoff:** an eighth file in L2 (a ninth with `realtime.js` in 5d). Considered: `server.js` building each use case (the list repeated in `test-app.js`, where the two can drift); inside `dispatcher.js` or `documents.js` (two concerns in one file).
 - **Amendment (2026-11-22, approved by the Software Architect in the 5c plan, C1): AuthService creates the session row.** The callback route makes one AuthService call (AC1): `completeLogin` checks the state, exchanges the code, maps the user, creates OUR session row and returns `{ token, maxAgeSeconds, nextPath }` (or a failure outcome); the web layer only sets the cookie (`setSessionCookie(res, token, maxAgeSeconds)` in `src/web/http/middleware/session.js`, which no longer writes storage). This keeps the storage write in the service and the cookie in the web layer. The max age travels with the token because the web rule forbids `src/web/` to import `auth-service.js`. Considered: two calls in the callback (the exchange, then `startSession`) with the callback as a named AC1 exception.
 - **Amendment (2026-11-23, approved by the Software Architect in the 5d plan, D1a): the socket handshake and the session sweep stay in the real-time handlers.** They make no domain decision (P5-D1), so they stay in `src/web/realtime/handlers.js` with the session repository, as `requireUser` stays in the HTTP session middleware; only the join decision moved to U14 and the access check to U15 (`src/application/realtime.js`). `createRealtimeHandlers({ sessions, application, log })`. Considered: a new `src/infrastructure/realtime-sessions.js` service (no repository in the web layer at all, but one more file and one more moved flow for steps with no domain decision). **With 5d the web rule's ratchet list ended empty and its code was removed:** `src/web/` imports from the domain only `errors.js`, with no exception. The layers self-check now requires the eight `src/application/` files (P5-D5 mutation check 11 ran in 5d: an empty folder fails it).
 
