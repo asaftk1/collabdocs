@@ -14,6 +14,8 @@ How to read the status markers:
 
 **Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4 + 5, approved by the Software Architect on 2026-11-23 (5e, Sequential Pipeline: approved before `phase5-summary.md` was written).** It parses and renders with Mermaid 10.9.1 (40 nodes, 54 edges, 11 subgraphs; checked 2026-11-23). **Updated 2026-11-23 after the 5e review, approved by the Software Architect:** the edge `real-time handlers -> RealtimeGateway` ("session sweep: disconnectLocal") was added, so the as-built matches the code (`sweep(gateway)` lists and disconnects connections through the gateway; the Phase 4 diagram lacked it too), and the legend's side-effect sentence was corrected (the session sweep, U15 and logout disconnect directly, not through the dispatcher). It replaces the Phase 4 as-built diagram (approved 2026-11-20, updated 2026-11-22 for UI-D1 and SRC-D1; in git history, commit `78c0100`). It was checked against the code at `78c0100` (every `require` in `server.js`, `src/application/`, `src/web/`, `src/infrastructure/auth-service.js`), not copied from the approved Phase 5 target (`phase5-plan.md` section 10); the differences from that target are listed below.
 
+**Phase 6 (2026-11-24): nothing new in Phase 6.** Phase 6 is analysis only (ADRs, scaling roadmap, pattern analyses); the as-built Phase 0-5 diagram below is the current system. Checked by `tests/docs/phase6-no-runtime-change.test.js` against `ca42573`. It still parses and renders with Mermaid 10.9.1 (40 nodes, 54 edges, 11 subgraphs; checked 2026-11-24). The code-level diagram of Phase 6 (P6-D4) is in `phase6-analysis.md` section 1.5.
+
 ```mermaid
 flowchart TB
   user([User])
@@ -3535,7 +3537,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
 
 # Phase 6: Capstone analysis (ADR portfolio, scaling roadmap, pattern and architecture analyses)
 
-**Status: PLAN in progress (started 2026-11-24).** Phase 6 is analysis only: it changes no code the server runs. Deliverables (worksheet): `adrs/NNNN-slug.md` (a view of this log, past decisions only), `scaling-roadmap.md`, `phase6-analysis.md`, and an optional PoC on a branch cut from `CollabDoc` and never merged into it. The Phase 6 verdicts (CQRS, Event Sourcing, microservices, pick-one / pick-never) are recorded in `phase6-analysis.md` and in this log, not as new ADRs.
+**Status: Phase 6 complete (2026-11-24):** plan `68bf059`, `850211e`, `e8859f5` (`phase6-plan.md`); W1 `ef63206` (T.1, T.2, `adrs/README.md`), W2 `607d369` (`scaling-roadmap.md`, P6-D5 amendment), W3 `a5a3d89` (`phase6-analysis.md`, P6-D6 amendment), W4 the full `DEPLOY_SOURCE=worktree npm test` on `a5a3d89` (exit 0, every group at its floor, about 1,406 s), W5 the commit that adds this line, the diagram note and `phase6-summary.md` (the summary for the next phase). Phase 6 is analysis only: it changes no code the server runs. Deliverables (worksheet): `adrs/NNNN-slug.md` (a view of this log, past decisions only), `scaling-roadmap.md`, `phase6-analysis.md`, and an optional PoC on a branch cut from `CollabDoc` and never merged into it. The Phase 6 verdicts (CQRS, Event Sourcing, microservices, pick-one / pick-never) are recorded in `phase6-analysis.md` and in this log, not as new ADRs.
 - Fields marked **DRAFT** are not final until the architect confirms they can explain them.
 - In Phase 6 documents, ACn means a Phase 6 id; earlier ids carry their prefix (P2-, P3-, P4-, P5-).
 
