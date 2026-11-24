@@ -50,7 +50,7 @@ Each step is one commit. Before each commit: `npm run test:unit` and `npm run te
 ## 3. The tests/docs checks
 
 ### 3.1 T.2: `tests/docs/phase6-no-runtime-change.test.js` (P6-D2)
-- `git diff --name-only ca42573` plus `git ls-files --others --exclude-standard` over `src/`, `public/`, `server.js`, `scripts/`, `db/`, `nginx/`, `monitoring/`, `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, `package.json`, `package-lock.json`: both empty.
+- `git diff --name-only ca42573` plus `git ls-files --others` (no `--exclude-standard`: the parent repo's `.gitignore` starts with `*`, so with it a new file under `src/` would be hidden) over `src/`, `public/`, `server.js`, `scripts/`, `db/`, `nginx/`, `monitoring/`, `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, `package.json`, `package-lock.json`: both empty.
 - Every test file that existed at `ca42573` is unchanged (`--diff-filter=DMRT`), except `tests/test-counts.json`, whose every floor is >= its value at `ca42573` (unit 227, docs 2, api 99, load 3, stack 38).
 - A clear failure message when `ca42573` is not in the history (shallow clone).
 - Mutation checks, by hand once, each must fail the test, all restored: (1) a `src/` file changed; (2) `tests/fakes/test-app.js` changed; (3) a new untracked file in `src/`; (4) a prior test file deleted; (5) a floor lowered.
