@@ -196,23 +196,26 @@ Source: `phase0.md` section 7. Phase 0 goal: prove the product idea in a browser
 
 - **Choice:** Node + Express backend, vanilla frontend (no framework, no build step).
 - **Why:** One runtime and one dependency, no build step, `npm run dev` as the only start command.
-- **Considered (DRAFT):**
+- **Real context (architect, 2026-11-24):** familiarity. The architect chose a stack they already knew, and the Phase 0 spec recorded it (`phase0-spec.md` section 1).
+- **Considered:**
   - Node + Express with vanilla JS (chosen): minimal moving parts; no tooling to learn. Disadvantage: no component structure, hand-written DOM code.
   - A frontend framework with a build step: structure and ecosystem, but adds a toolchain that Phase 0 did not need.
   - A heavier backend framework: more conventions, but more dependencies for four routes.
-- **Tradeoff (DRAFT):** Gives up frontend structure and framework tooling; the vanilla pages will be harder to grow.
-- **Revisit when (DRAFT):** The UI needs shared components or state across pages (for example live editing with presence), or a second developer joins and needs enforced structure.
+- **Tradeoff:** Gives up frontend structure and framework tooling; the vanilla pages will be harder to grow.
+- **Revisit when:** The UI needs shared components or state across pages (for example live editing with presence), or a second developer joins and needs enforced structure.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0001).
 
 ## P0-2. Storage: one JSON file per document
 
 - **Choice:** One JSON file per document under `data/`.
 - **Why:** Documents cannot corrupt each other, the data is easy to inspect, and no database is needed (a database is Phase 1).
-- **Considered (DRAFT):**
+- **Considered:**
   - One file per document (chosen): isolation, inspectability, zero infrastructure. Disadvantage: no safe concurrent access, no queries, partial-write risk.
   - A single JSON file for everything: simpler, but one corrupt write damages all documents.
   - A database: durable and queryable, but out of scope for the Phase 0 goal.
-- **Tradeoff (DRAFT):** Gives up atomic writes, concurrent access and querying; accepted because Phase 0 is single-process.
-- **Revisit when (DRAFT):** **Already triggered and superseded by Phase 1 D2** (PostgreSQL), because two replicas need shared atomic writes.
+- **Tradeoff:** Gives up atomic writes, concurrent access and querying; accepted because Phase 0 is single-process.
+- **Revisit when:** **Already triggered and superseded by Phase 1 D2** (PostgreSQL), because two replicas need shared atomic writes.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0003); the Revisit when trigger already fired (D2).
 
 ## P0-3. Document ids: UUID file names plus a regex check
 
@@ -224,39 +227,43 @@ Source: `phase0.md` section 7. Phase 0 goal: prove the product idea in a browser
   - No id validation: shortest code, but path traversal is possible.
 - **Tradeoff (DRAFT):** Gives up richer input validation (a Phase 5 concern); one regex is the only protection.
 - **Revisit when (DRAFT):** Ids stop being used as file paths (already true after Phase 1: they are database keys, and the regex is kept as a format check), or when a validation layer is introduced (Phase 5).
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay).
 
 ## P0-4. Two static pages with plain links
 
 - **Choice:** Two static pages (list, editor); the editor opens as `doc.html?id=<uuid>`.
 - **Why:** Reopening a document is a normal URL, so refresh and bookmarks work without a router.
-- **Considered (DRAFT):**
+- **Considered:**
   - Two static pages (chosen): no routing code; bookmarkable. Disadvantage: full page loads, no shared client state.
   - A single-page app with a client router: smoother navigation, but needs a router and usually a framework.
-- **Tradeoff (DRAFT):** Gives up a single-page experience and shared client state between list and editor.
-- **Revisit when (DRAFT):** Real-time features or presence need state to persist across navigation, or page loads become a visible performance problem.
+- **Tradeoff:** Gives up a single-page experience and shared client state between list and editor.
+- **Revisit when:** Real-time features or presence need state to persist across navigation, or page loads become a visible performance problem.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0001).
 
 ## P0-5. Autosave with a debounce of about 1 s
 
 - **Choice:** Autosave about 1 second after the last keystroke; the timer resets on every keystroke.
 - **Why:** Chosen over a Save button so users do not lose edits.
-- **Considered (DRAFT):**
+- **Considered:**
   - Debounced autosave at about 1 s (chosen): few requests, little data loss. Disadvantage: up to 1 s of unsaved edits.
   - Explicit Save button: fewest requests, but users can lose edits.
   - Save on every keystroke: least loss, but the most requests.
-- **Tradeoff (DRAFT):** Gives up up to about 1 s of edits that exist only in the browser; accepts one request per second per typing user (this is the write-rate assumption in the Phase 1 sizing math).
-- **Revisit when (DRAFT):** Real-time sync (Phase 2) changes the save cadence, or measured write load breaks the sizing math.
+- **Tradeoff:** Gives up up to about 1 s of edits that exist only in the browser; accepts one request per second per typing user (this is the write-rate assumption in the Phase 1 sizing math).
+- **Revisit when:** Real-time sync (Phase 2) changes the save cadence, or measured write load breaks the sizing math.
   - *Phase 2 status:* triggered and reviewed. The 1 s persistence debounce is kept; live propagation goes over the socket instead (P2-D3b).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ## P0-6. Flush on `beforeunload` with `fetch` and `keepalive`
 
 - **Choice:** On `beforeunload`, send a pending autosave with `fetch(..., { method: "PUT", keepalive: true })`.
 - **Why:** A pending autosave is sent when the tab closes or navigates. `sendBeacon` was not used because it can only send `POST`, and the API uses `PUT`.
-- **Considered (DRAFT):**
+- **Considered:**
   - `fetch` with `keepalive` (chosen): works with `PUT`. Disadvantage: browsers limit keepalive bodies (about 64 KB).
   - `sendBeacon`: designed for this case, but `POST` only.
   - No flush: simplest, but loses the last edits on close.
-- **Tradeoff (DRAFT):** Gives up delivery guarantees for large documents (keepalive size limit) and any chance to show an error to the user (the page is closing).
-- **Revisit when (DRAFT):** Documents routinely exceed the keepalive limit, or the API stops using `PUT`.
+- **Tradeoff:** Gives up delivery guarantees for large documents (keepalive size limit) and any chance to show an error to the user (the page is closing).
+- **Revisit when:** Documents routinely exceed the keepalive limit, or the API stops using `PUT`.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ## P0-7. Title fixed after creation
 
@@ -267,26 +274,29 @@ Source: `phase0.md` section 7. Phase 0 goal: prove the product idea in a browser
   - Editable title: more useful, but adds a route and concurrency questions not in the requirements.
 - **Tradeoff (DRAFT):** Gives up renaming.
 - **Revisit when (DRAFT):** A requirement for renaming appears.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay).
 
 ## P0-8. Plain text only
 
 - **Choice:** Content is the value of a `<textarea>`.
 - **Why:** Rich text would require an editor library.
-- **Considered (DRAFT):**
+- **Considered:**
   - Plain text in a textarea (chosen): trivial storage and sync. Disadvantage: no formatting.
   - Rich-text editor library: formatting, but a dependency, a document model and more complex conflict handling.
-- **Tradeoff (DRAFT):** Gives up formatting.
-- **Revisit when (DRAFT):** A requirement for formatted text appears (this also changes the conflict-resolution options in Phase 2).
+- **Tradeoff:** Gives up formatting.
+- **Revisit when:** A requirement for formatted text appears (this also changes the conflict-resolution options in Phase 2).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0001).
 
 ## P0-9. Inline script and CSS, single backend file
 
 - **Choice:** Scripts and CSS are inline in the HTML pages; the whole backend is one file (`server.js`).
 - **Why:** The spec forbids abstractions in Phase 0.
-- **Considered (DRAFT):**
+- **Considered:**
   - Inline and single file (chosen): nothing to wire together. Disadvantage: nothing is reusable or separately testable.
   - Separate files and modules: cleaner, but contradicts the Phase 0 spec.
-- **Tradeoff (DRAFT):** Gives up modularity; route handlers, storage and UI logic are mixed.
-- **Revisit when (DRAFT):** Phase 3 (abstractions) and Phase 4 (business-rule extraction) begin, or the file grows past what one person can hold in their head.
+- **Tradeoff:** Gives up modularity; route handlers, storage and UI logic are mixed.
+- **Revisit when:** Phase 3 (abstractions) and Phase 4 (business-rule extraction) begin, or the file grows past what one person can hold in their head.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0001); this trigger already fired (P3-D6, SRC-D1).
 
 ---
 
@@ -372,8 +382,9 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
 - **Tradeoff:**
   - Accepted: the host, nginx and Postgres remain single points of failure. A replica that is stopped or killed manually stays down until an operator starts it.
   - Given up: (1) **Host-level high availability.** If the machine, the nginx container or the Postgres container is lost, service stops. This is also the NFR3 gap recorded in D3. (2) **Simplicity of a single process.** One container would be easier to run and debug. Two replicas plus a proxy add operational surface for protection against only one failure class.
-- **Revisit when (DRAFT):** Host-level availability becomes a requirement (a target above what one host gives, see the Phase 2 SLA decision), or measured load exceeds what two replicas on one host serve, or a replica must be restarted automatically after a manual stop.
+- **Revisit when:** Host-level availability becomes a requirement (a target above what one host gives, see the Phase 2 SLA decision), or measured load exceeds what two replicas on one host serve, or a replica must be restarted automatically after a manual stop.
   - *Deferred, carried over from the original log:* a second host and a managed or cloud load balancer (not planned in Phase 1; infrastructure as code, see D4); autoscaling; sticky sessions (not needed while there is no real-time channel; real-time is Phase 2).
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0002).
 
 ---
 
@@ -403,8 +414,9 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
 - **Tradeoff:**
   - Accepted: extra server to run; no cache headroom; documents created with Phase 0 (local JSON files) are not carried over.
   - Given up: (1) **Cache-driven read headroom.** There is no fast path if reads grow past what the database serves directly; adding a cache later is a new decision. (2) **Zero-infrastructure simplicity** of local JSON files (also a Maintainability cost).
-- **Revisit when (DRAFT):** Measured read latency approaches the NFR1 limit (p95 near 200 ms) or database CPU saturates on reads, or the data outgrows one node (about the 100 GB year-1 figure and beyond), or a requirement for version history appears.
+- **Revisit when:** Measured read latency approaches the NFR1 limit (p95 near 200 ms) or database CPU saturates on reads, or the data outgrows one node (about the 100 GB year-1 figure and beyond), or a requirement for version history appears.
   - *Deferred, carried over from the original log:* read cache (Redis/CDN) and its invalidation policy, only if measurements justify it (a later phase); storage abstraction, repository and service layers (Phase 3; Phase 1 uses the driver directly in route handlers, as the worksheet requires); version history and its storage growth (not requested in any phase); pagination of the list (not requested; revisit if the list grows); connection pool tuning and indexing beyond `updated_at` (re-tuning work at 10x).
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0003).
 
 ---
 
@@ -433,9 +445,10 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
 - **Tradeoff:**
   - Accepted: detection only. Resolving a conflict is not attempted in this phase.
   - Given up: (1) **Automatic conflict resolution.** There is no merge, so the loser has to act manually. (2) **Backward compatibility** with Phase 0 clients, since a missing version is rejected.
-- **Revisit when (DRAFT):** Phase 2 introduces real-time sync (this is the explicit trigger: conflicts become frequent and a merge or a different conflict-resolution model is needed), or users report lost work after 409s.
+- **Revisit when:** Phase 2 introduces real-time sync (this is the explicit trigger: conflicts become frequent and a merge or a different conflict-resolution model is needed), or users report lost work after 409s.
   - *Phase 2 status:* triggered and reviewed. The version/409 is kept as the persistence guard under the conflict model in P2-D3b (no merge).
   - *Deferred, carried over from the original log:* conflict handling and merging, real-time sync and cross-tab updates (Phase 2); a good user experience for 409 (showing the current text, retry; Phase 2). In Phase 1 the editor needs only a minimal, explicit response so the failure is not silent.
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0006); the trigger already fired (P2-D3b).
 
 ---
 
@@ -467,7 +480,8 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
 - **Tradeoff:**
   - Accepted: host-loss recovery is manual, does not meet 60 s, is documented, and is possible only if the operator keeps dump copies off the machine.
   - Given up: (1) **Host-loss recovery time.** NFR3 is not met for loss of the whole host. (2) **Zero data loss.** Anything written after the last scheduled dump is lost if the disk is lost, and everything is lost if the dumps were never copied off the host.
-- **Revisit when (DRAFT):** A real deployment holds data whose loss since the last hourly dump is unacceptable, or an availability target above what manual host recovery can meet is chosen (Phase 2 SLA decision), or a managed database is adopted.
+- **Revisit when:** A real deployment holds data whose loss since the last hourly dump is unacceptable, or an availability target above what manual host recovery can meet is chosen (Phase 2 SLA decision), or a managed database is adopted.
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0002).
   - *Deferred, carried over from the original log:* replication, standby and automatic failover (closes the host-loss gap; a later phase if required); point-in-time recovery and continuous archiving; automated off-host backup copying (for example rclone or object storage; in Phase 1 the operator copies dumps off the host manually); backup interval and retention values (set in the spec, see item 4).
 
 ---
@@ -493,7 +507,8 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
   - Ansible/Chef/Puppet: heavier than needed for one host. Rejected.
   - Shell scripts plus README: cheap, but drift-prone. Rejected.
 - **Tradeoff:** Given up: (1) **Machine provisioning.** The host and Docker must already exist; the procedure begins from a machine with Docker. (2) **Multi-environment management.** There is no staging or production separation in Phase 1.
-- **Revisit when (DRAFT):** More than one person deploys, or a second environment (staging/production) or a second host is needed. The original log lists what changes at 15 developers vs 1 (carried over): CI builds and tests images on every change; a container registry holds versioned images, instead of each person building locally; per-environment configuration and secrets handling; infrastructure as code (Terraform or similar) for shared environments; ownership of the deployment procedure moves from one person to a team.
+- **Revisit when:** More than one person deploys, or a second environment (staging/production) or a second host is needed. The original log lists what changes at 15 developers vs 1 (carried over): CI builds and tests images on every change; a container registry holds versioned images, instead of each person building locally; per-environment configuration and secrets handling; infrastructure as code (Terraform or similar) for shared environments; ownership of the deployment procedure moves from one person to a team.
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0002).
   - *Deferred, carried over from the original log:* infrastructure as code and cloud provisioning, a registry, CI/CD pipelines (not in Phase 1; cloud provisioning is explicitly out, CI at the 15-developer point); secrets management and per-environment config; multi-host deployment.
 
 ---
@@ -519,9 +534,10 @@ Phase 0's API paths and document shape stay stable except for the change in D2b:
     - Disadvantages: metrics are **per replica**, so a request to `/metrics` shows one replica's counters and the numbers are not aggregated across the stack unless each replica is queried separately; counters reset on restart; one overall p95 hides slow individual routes; no history and no alerting, so a person has to look.
   - Third-party monitoring (Sentry, Datadog), a metrics collection server, tracing: excluded by the worksheet constraint for Phase 1 and deferred to Phase 2 (see Revisit when).
 - **Tradeoff:** Given up: (1) **Per-route and per-status breakdowns, and p50.** Only overall p95, count and error count are exposed. (2) **Aggregated, historical, alerting observability.** Nothing watches or stores the numbers.
-- **Revisit when (DRAFT):** **Phase 2, per the original log.** This is the baseline that the Phase 2 monitoring decision builds on.
+- **Revisit when:** **Phase 2, per the original log.** This is the baseline that the Phase 2 monitoring decision builds on.
   - *Phase 2 status:* triggered. P2-D4 adds Prometheus, Alertmanager and Grafana; JSON logs, `/healthz` and the JSON `/metrics` are kept unchanged.
   - *Explicitly deferred to Phase 2, carried over from the original log:* third-party monitoring services (Sentry, Datadog), per the worksheet constraint; a metrics collection server, dashboards, alerting rules; distributed tracing and log aggregation; per-route metrics and finer latency percentiles; aggregated metrics across replicas (also depends on how replicas are scraped).
+- **Confirmed (2026-11-24, Phase 6):** Revisit when explained back by the architect (ADR 0007); the trigger already fired (P2-D4).
 
 ---
 
@@ -533,62 +549,69 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 - **Choice:** On 409 autosave stops, the user's text stays in the textarea, and a banner offers "Copy my text" and "Reload (discard mine)". Before each PUT (including the unload flush) the unsent text is kept in `localStorage` and cleared only after a 200. On the next page load a differing draft is offered for restore.
 - **Why:** Nothing is retried or overwritten automatically, because that would break FR3.
 - **Considered:** Only option 1B is recorded in the original log; the alternatives weighed are not recorded. (Not reconstructed here.)
-- **Tradeoff (DRAFT):** The user must act manually after a conflict (see D2b: no automatic conflict resolution). The draft lives only in that browser's `localStorage`.
-- **Revisit when (DRAFT):** Phase 2 real-time sync replaces the 409 banner flow, or users lose drafts because `localStorage` is unavailable or cleared.
+- **Tradeoff:** The user must act manually after a conflict (see D2b: no automatic conflict resolution). The draft lives only in that browser's `localStorage`.
+- **Revisit when:** Phase 2 real-time sync replaces the 409 banner flow, or users lose drafts because `localStorage` is unavailable or cleared.
   - *Phase 2 status:* the banner flow is kept. The draft is now written on every input event (P2-D3b rule R4), and a 503 shows a quiet retry status instead of an alert (P2-S3).
   - *Later detail (from `phase1-handoff.md`, 1d):* draft keys are per tab (`collabdocs:draft:<id>:<tabId>`); Restore starts an ordinary autosave about 1 s later using the current version; only the newest leftover draft is offered (Restore removes the document's other drafts, Discard removes all of them).
   - *Intentionally changed in Phase 2b (P2-S7 B8):* drafts of tabs that are still open are never offered or removed by another tab; "Restore removes the other drafts" and "Discard removes all of them" now apply only to drafts of closed tabs.
+- **Confirmed (2026-11-24, Phase 6):** Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ### Item 2. nginx failure detection (D1): **2B**
 - **Choice:** Passive checks only (open-source nginx has no active checks), plus a Docker healthcheck per replica for visibility and startup ordering.
 - **Why:** NFR3 means service recovery: a crashed or hung replica is covered by the other replica within 60 s; restoring a hung replica needs an operator.
 - **Considered:** Only 2B is recorded in the original log. The reason passive-only was chosen is that open-source nginx has no active checks.
-- **Tradeoff (DRAFT):** A hung replica is routed around, not restarted; an operator is needed to restore it.
-- **Revisit when (DRAFT):** Automatic restart of hung or manually stopped replicas becomes a requirement, or the proxy is replaced by one with active health checks.
+- **Tradeoff:** A hung replica is routed around, not restarted; an operator is needed to restore it.
+- **Revisit when:** Automatic restart of hung or manually stopped replicas becomes a requirement, or the proxy is replaced by one with active health checks.
+- **Confirmed (2026-11-24, Phase 6):** Tradeoff and Revisit when explained back by the architect (ADR 0002).
 
 ### Item 3. Per-replica metrics (D5): **3C**
 - **Choice:** Two explicitly named services, `app1` and `app2`; nginx exposes `/_replica/app1/...` and `/_replica/app2/...`. The operator sums the two replicas by hand.
 - **Why:** No new component is needed.
 - **Considered:** Only 3C is recorded in the original log.
-- **Tradeoff (DRAFT):** Metrics are not aggregated; the operator sums by hand (see D5).
-- **Revisit when (DRAFT):** The replica count grows beyond what hand-summing supports, or a metrics collection system is adopted in Phase 2.
+- **Tradeoff:** Metrics are not aggregated; the operator sums by hand (see D5).
+- **Revisit when:** The replica count grows beyond what hand-summing supports, or a metrics collection system is adopted in Phase 2.
   - *Phase 2 status:* triggered. Prometheus scrapes the replicas directly (P2-D4); the `/_replica` paths stay, and gain `/socket.io/` for tests (P2-D3).
+- **Confirmed (2026-11-24, Phase 6):** Tradeoff and Revisit when explained back by the architect (ADR 0007); the trigger already fired (P2-D4).
 
 ### Item 4. Backups (D3): **4C**
 - **Choice:** Hourly `pg_dump`, keeping the 24 newest hourly and 7 newest daily dumps, run by a `backup` Compose service into a bind-mounted `BACKUP_DIR`. Copying dumps off the host is a manual operator step.
-- **Why (DRAFT):** Implements D3's backup mechanism (the interval and retention values were deferred by D3 to the spec).
+- **Why:** Implements D3's backup mechanism (the interval and retention values were deferred by D3 to the spec).
 - **Considered:** Only 4C is recorded in the original log.
-- **Tradeoff (DRAFT):** The data loss window is up to one hour (the interval); off-host copying is manual (see D3).
-- **Revisit when (DRAFT):** An RPO below one hour is required, or off-host copying is automated.
+- **Tradeoff:** The data loss window is up to one hour (the interval); off-host copying is manual (see D3).
+- **Revisit when:** An RPO below one hour is required, or off-host copying is automated.
+- **Confirmed (2026-11-24, Phase 6):** Why, Tradeoff and Revisit when explained back by the architect (ADR 0002).
 
 ### Item 5. 409 body (D2b): **5A**
 - **Choice:** `{ "error": "Version conflict", "currentVersion": n }`, with no content. A missing or invalid `version` is a 400.
-- **Why (DRAFT):** Matches D2b (409 returns only the current version, detection only).
+- **Why:** Matches D2b (409 returns only the current version, detection only).
 - **Considered:** Only 5A is recorded in the original log.
-- **Tradeoff (DRAFT):** The client cannot show the winning text from the 409 alone (see D2b).
-- **Revisit when (DRAFT):** Phase 2 conflict handling needs the winning content in the response.
+- **Tradeoff:** The client cannot show the winning text from the 409 alone (see D2b).
+- **Revisit when:** Phase 2 conflict handling needs the winning content in the response.
+- **Confirmed (2026-11-24, Phase 6):** Why, Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ### Item 6. Migration of Phase 0 data (D2): **Removed (was 6A)**
 - **Choice:** No migration. Approved as 6A (a one-off import script), then removed by the Software Architect before it was built. The system starts with an empty database.
 - **Why:** There is no real Phase 0 data worth migrating.
 - **Considered:** 6A, a one-off import script (weighed, approved, then removed).
-- **Tradeoff (DRAFT):** Phase 0 documents are not carried over (see D2 Tradeoff).
-- **Revisit when (DRAFT):** Real Phase 0 data that must be kept turns up.
+- **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** Phase 0 documents are not carried over (see D2 Tradeoff).
+- **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** Real Phase 0 data that must be kept turns up.
 
 ### Item 7. Tests (all acceptance criteria): **7A**
 - **Choice:** Node's built-in `node:test`, no test dependencies. API tests against the running stack, destructive stack tests run last on an isolated Compose project.
-- **Why (DRAFT):** No test dependencies to maintain; every acceptance criterion needs an automated test.
+- **Why:** No test dependencies to maintain; every acceptance criterion needs an automated test.
 - **Considered:** Only 7A is recorded in the original log.
-- **Tradeoff (DRAFT):** Only what `node:test` provides; no external test framework features.
-- **Revisit when (DRAFT):** The suite needs features `node:test` lacks, or CI is introduced (see D4).
+- **Tradeoff:** Only what `node:test` provides; no external test framework features.
+- **Revisit when:** The suite needs features `node:test` lacks, or CI is introduced (see D4).
   - *Phase 2 status:* revised by P2-S2: `socket.io-client` is added as a devDependency; `node:test` stays the runner.
+- **Confirmed (2026-11-24, Phase 6):** Why, Tradeoff and Revisit when explained back by the architect (ADR 0013).
 
 ### Item 8. Schema bootstrap (D2): **8C**
 - **Choice:** A one-shot `schema` Compose service applies numbered SQL migrations under an advisory lock before the apps start.
-- **Why (DRAFT):** Schema is applied exactly once, before either replica starts, even when replicas start concurrently.
+- **Why:** Schema is applied exactly once, before either replica starts, even when replicas start concurrently.
 - **Considered:** Only 8C is recorded in the original log.
-- **Tradeoff (DRAFT):** One more Compose service; the apps depend on it completing.
-- **Revisit when (DRAFT):** A migration tool is adopted, or schema changes need to run without a stack restart.
+- **Tradeoff:** One more Compose service; the apps depend on it completing.
+- **Revisit when:** A migration tool is adopted, or schema changes need to run without a stack restart.
+- **Confirmed (2026-11-24, Phase 6):** Why, Tradeoff and Revisit when explained back by the architect (ADR 0003).
 
 ### Item 9. Backup healthcheck (D3, 4C; added in 1e): **`backup.sh --check` as a script mode**
 - **Choice:** The `backup` service healthcheck runs `scripts/backup.sh --check` instead of an inline command in `docker-compose.yml`. Healthy means the newest hourly dump is younger than 2 x `BACKUP_INTERVAL_SECONDS`; Docker only reports this and restarts nothing.
@@ -596,6 +619,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 - **Considered:** An inline YAML one-liner in `docker-compose.yml` (rejected: not directly testable).
 - **Tradeoff:** The dump file naming (`collabdocs-*.dump`, sortable timestamps) is relied on in two places, the dump and prune code and `--check`, so a rename must update both. One more mode to document.
 - **Revisit when (DRAFT):** The dump file naming changes, or alerting beyond Docker health status is added.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay).
 
 ### 1e operations choices: **A1, B1, C1**
 - **Choice:**
@@ -606,6 +630,7 @@ These implementation-level choices were made while turning D1-D5 into `phase1-sp
 - **Considered:** Only A1, B1 and C1 are recorded in the original log; the other options of each letter are not.
 - **Tradeoff (DRAFT):** The operator must set `BACKUP_UID` and `BACKUP_GID`; a failed dump is only visible in `docker compose ps` and the logs (no alerting).
 - **Revisit when (DRAFT):** Alerting is added (Phase 2 monitoring), or the deployment is not Linux (the `id -u` / `id -g` and bind-mount ownership assumptions).
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay).
 
 ---
 
@@ -799,7 +824,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - One multi-tenant cloud deployment and self-serve email/password signup match that shape. The compliance posture is privacy basics only, with no SOC 2 or FedRAMP.
   - The ~99.5% B2C availability target is the only one the approved single-host architecture (P1-D1, P1-D3) meets: 99.85%, or 99.75% strict, see P2-D5. So Phase 2 needs no re-architecture.
   - The approved sizing (bursty, high-MAU, low revenue per user) is a B2C shape.
-- **Considered (DRAFT):**
+- **Considered:**
   - **B2C (chosen).**
     - Advantages: no sales cycle; custom email/password auth is sufficient; the SLA target is met on one host; consistent with the Phase 1 sizing.
     - Disadvantages: low ARPU ($0-5/user/month), so per-MAU vendor costs dominate; direct competition with free incumbents.
@@ -810,10 +835,11 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **B2G.**
     - Advantages: large contracts.
     - Disadvantages: 6-18 month sales cycles; FedRAMP or equivalent audits; on-prem or data-residency deployment; a ~99.95%+ target. Not credible for one developer.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Enterprise identity and compliance** (SSO/SAML/SCIM, audit trails, SOC 2).
   2. **Revenue per user.** The product must be cheap to run per MAU, which pushes every other Phase 2 choice toward $0-license components.
-- **Revisit when (DRAFT):** paying teams, not individuals, become the main revenue, or a customer asks for SSO, a compliance audit, or an SLA above 99.5%. That reopens P2-D2 (toward WorkOS), P2-D4 and P2-D5 (the two architectural changes listed there).
+- **Revisit when:** paying teams, not individuals, become the main revenue, or a customer asks for SSO, a compliance audit, or an SLA above 99.5%. That reopens P2-D2 (toward WorkOS), P2-D4 and P2-D5 (the two architectural changes listed there).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0002).
 
 ---
 
@@ -845,7 +871,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **Testability:** every acceptance criterion needs an automated test that runs from a clean checkout. A hosted provider needs a tenant and secrets that a clean checkout does not have.
   - **Opaque session vs JWT:** logout really revokes (FR1), and both replicas share sessions through Postgres, so the app tier stays stateless (P1-D1). The cost is one indexed PK read per request, about 1 ms, which is ≈ 400 reads/s at MVP and ≈ 4,000/s at 10x, inside P1-D2's sized range.
   - **scrypt vs bcrypt:** built into Node, async, memory-hard, and keeps the no-new-dependency posture of P1 item 7A.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Provider:**
     - **Custom (chosen).** Advantages: NFR1 met with margin; no SLA factor; offline-testable; fits the course goal. Disadvantages: every security flaw is ours; no MFA or social login; about 32 h/year of labor.
     - **Auth0.** Advantages: mature; MFA, social login and breach detection included; the vendor carries the liability. Disadvantages: cost explodes on the ramp; WAN dependency on login (NFR1); ×0.999 in P2-D5; not offline-testable.
@@ -857,11 +883,12 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **Hashing:**
     - **scrypt (chosen).**
     - **bcrypt.** Advantages: the worksheet's named option, equally valid. Disadvantages: a native addon in the Alpine build.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Managed security:** patching, breach response and breached-password detection are ours.
   2. **MFA, social login and SSO** for free.
   3. About 1 ms per request for the session lookup.
-- **Revisit when (DRAFT):** P2-D1 moves to B2B (SSO requested, so WorkOS), MFA becomes a requirement, a security incident occurs, or session lookups show in database CPU at 10x (then a cache, or a short-lived JWT plus a refresh token).
+- **Revisit when:** P2-D1 moves to B2B (SSO requested, so WorkOS), MFA becomes a requirement, a security incident occurs, or session lookups show in database CPU at 10x (then a cache, or a short-lived JWT plus a refresh token).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -888,16 +915,17 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - 404 for another user's document does not confirm that the id exists (AC4).
   - The status order prevents a database outage from looking like a logout. A 503 keeps the user's text and session in the browser, while a 401 sends them to login. It also keeps AC7 meaningful: authenticated traffic during a database outage produces 5xx, not 4xx.
   - The duplicate-email 409 accepts an enumeration risk for B2C signup UX, mitigated by the rate limit.
-- **Considered (DRAFT):**
+- **Considered:**
   - 403 for another user's document. Rejected: it confirms existence.
   - 401 on any session failure, including the database being down. Rejected: an outage would look like a logout and AC7 would see 4xx instead of 5xx.
   - A generic 202 "check your email" on registration (no enumeration). Rejected: there is no email delivery in the stack, and the UX is worse.
   - Building TLS now. Rejected: not in the worksheet; recorded as a gap instead.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Registration privacy:** the 409 reveals that an email is registered.
   2. **Transport security** until TLS is added.
   3. The rate limit can slow a legitimate user behind a shared IP.
-- **Revisit when (DRAFT):** any deployment outside a trusted local machine (TLS becomes mandatory), email delivery is added (then switch registration to the non-enumerating 202), or rate-limit rejections show up for legitimate users.
+- **Revisit when:** any deployment outside a trusted local machine (TLS becomes mandatory), email delivery is added (then switch registration to the non-enumerating 202), or rate-limit rejections show up for legitimate users.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -923,7 +951,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - Postgres LISTEN/NOTIFY would put that load on the database that holds the writes; NOTIFY serializes at commit.
   - The soft-dependency settings mean a Redis outage degrades only cross-replica live updates. Persistence and same-replica peers keep working (Resilience, ranked second). `stack/realtime-redis-degraded.test.js` proves this for a stopped and for a paused Redis: same-replica delivery stays at baseline latency, both replicas stay up, REST and new handshakes work, memory stays flat.
   - **NFR4 sketch:** at 10x (about 15,000 sockets, 40,000 delta msgs/s, 4,000 writes/s) we add stateless app replicas behind nginx. Each holds a few thousand sockets at about 50 KB each, and no stickiness is needed. nginx descriptor limits are raised (two per socket). Fan-out moves to the sharded Redis adapter, so each replica receives only the rooms it hosts. Persistence stays at Phase 1's 4,000 writes/s on one Postgres. All of this is re-tuning, not re-architecture.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Mechanism:**
     - **Socket.IO, websocket transport only (chosen).** Disadvantages: its own protocol on top of WebSocket (library lock-in); tests need `socket.io-client`.
     - **Pusher / Ably.** Advantages: managed SLA, global edge. Disadvantages: ≈ $588+/year; ×0.999 in P2-D5; lock-in; a WAN hop on every edit; not offline-testable.
@@ -932,12 +960,13 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
     - **Redis pub/sub (chosen).** Disadvantages: one more container and a new single point of failure for cross-replica delivery.
     - **Postgres LISTEN/NOTIFY.** Advantages: no new container. Disadvantages: real-time load on the critical database; commit serialization at 10x.
     - **nginx consistent hash on the document id** (no fan-out). Advantages: no new component. Disadvantages: after a failover or recovery, two sessions on one document can land on different replicas and silently stop seeing each other.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Protocol neutrality:** only Socket.IO clients can join.
   2. **A single-container data tier:** Redis is a new component to run.
   3. **Cross-replica live updates during a Redis outage** (accepted degradation, detected by the alert).
   4. **Timely-or-never delivery after a hung Redis:** outage edits can arrive late (P2-S7 B1); they are made harmless by R1, not prevented.
-- **Revisit when (DRAFT):** one Redis node passes about 50% CPU (move to the sharded adapter or Redis Cluster); the availability target needs a replicated or managed Redis; non-browser clients need the channel; or `stack/realtime-redis-degraded.test.js` cannot be made to pass (then Redis counts as a hard dependency in P2-D5).
+- **Revisit when:** one Redis node passes about 50% CPU (move to the sharded adapter or Redis Cluster); the availability target needs a replicated or managed Redis; non-browser clients need the channel; or `stack/realtime-redis-degraded.test.js` cannot be made to pass (then Redis counts as a hard dependency in P2-D5).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0005).
 
 ---
 
@@ -978,7 +1007,7 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
     - R6 closes the remaining hole: a session can hold the stored version only through its own 200, a GET, or R6, and each of these guarantees its text equals, or descends from, the stored text at that version. So a successful PUT can never drop stored text the session has not seen.
   - **Hash length:** a collision in R6 would be a silent overwrite, so the hash is chosen to make collisions impractical instead of handled. Even 64 bits would give about one false match per 57,000 years at 10x (40,000 checks/s against at most 256 lineage entries); 256 bits costs only +48 B per message (≈ 0.2 MB/s at MVP, ≈ 2 MB/s at 10x) and well under 1 ms per 20 KB hash.
   - **Invariant:** every text a tab shows is stored, or its own unsent input (in its draft, and after a 409 in its banner), or a clean mirror of another session's unsent input (in that session's draft).
-- **Considered (DRAFT):**
+- **Considered:**
   - **The chosen model.** Advantages: P1-FR3 holds; Phase 1 conflict tests keep their meaning; smallest change.
   - **Pure LWW (drop the required version).** Advantages: simplest. Disadvantages: silent loss; breaks P1-FR3. Rejected.
   - **CRDT (e.g. Yjs).** Advantages: true merge; distributable. Disadvantages: the stored content becomes a binary CRDT state, which changes the document shape and the version mechanism; 20-40 h of work.
@@ -986,12 +1015,13 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **Cadence alternatives:** persist every keystroke, or persist with a 250 ms throttle and broadcast after the commit (a single write path, simpler, one perspective's preference). Both break the Phase 1 write sizing (see Why). Keeping the 1 s debounce as the only path breaks NFR2.
   - **A 2 s persistence debounce** (the worksheet's example). It halves writes, but changes the Phase 1 UI timing and its tests, and with decoupling it does not affect NFR2.
   - The earlier label "LWW live view" was dropped as inaccurate. Nothing in this model lets the last writer win silently.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Automatic merge:** the losing session merges by hand ("Copy my text", "Reload", paste).
   2. **A consistent live view during a collision:** the two sessions show different text until the user resolves it.
   3. **Spurious 409s:** if both sessions edit within the same ~1 s save window, even one after the other, one can get a 409 although its text already contains the other's edit.
   4. **A single write path:** live text runs up to about 1 s ahead of stored text. If every session crashes, the last second exists only in the drafts.
-- **Revisit when (DRAFT):** Phase 4 sharing brings multiple editors per document (collisions become normal, so CRDT); measured NFR2 p95 approaches 500 ms; the divergence or 409 rate shows users hitting collisions often; or the hash is ever truncated for bandwidth (then PUT must also carry the base hash and the server must check it).
+- **Revisit when:** Phase 4 sharing brings multiple editors per document (collisions become normal, so CRDT); measured NFR2 p95 approaches 500 ms; the divergence or 409 rate shows users hitting collisions often; or the hash is ever truncated for bandwidth (then PUT must also carry the base hash and the server must check it).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ---
 
@@ -1010,12 +1040,14 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - The Origin check blocks cross-site WebSocket hijacking.
   - The ownership check on join enforces FR2 on the channel and gives AC6 its isolation.
   - Disconnect on logout stops a long-lived socket from outliving its credential; the sweep bounds the cases the logout broadcast misses to at most 60 s.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Cookie on the handshake (chosen).** Disadvantages: same-origin only.
   - **A token in the handshake query or auth payload.** The query lands in nginx access logs, and the payload needs a token readable by JavaScript (XSS exposure). Rejected.
   - **A short-lived ticket** (REST issues it, the socket redeems it). Advantages: works cross-origin. Disadvantages: an extra endpoint and state, not needed while same-origin.
-- **Tradeoff (DRAFT):** Given up: **cross-origin and non-browser clients** on the channel.
-- **Revisit when (DRAFT):** a separate origin or a native client needs the channel.
+- **Tradeoff:** Given up: **cross-origin and non-browser clients** on the channel.
+- **Revisit when:** a separate origin or a native client needs the channel.
+- **As built (recorded 2026-11-24, Phase 6; a record of what was built, not a new decision):** the handshake checks same-origin, not an allowlist: `sameOrigin` in `src/web/realtime/handlers.js` accepts only when the `Origin` host equals the `Host` header, which nginx passes unchanged on the socket paths.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0005).
 
 ---
 
@@ -1047,18 +1079,19 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
   - **Team size 1:** standard, declarative rules (unit-testable with `promtool`) beat custom alerting code.
   - **P2-D1 (B2C):** a $0 license fits low revenue per user. Fully offline-testable from a clean checkout.
   - Keeping the JSON `/metrics` leaves the Phase 1 observability tests unchanged in meaning (AC8).
-- **Considered (DRAFT):**
+- **Considered:**
   - **Build basic** (JSON logs + `/metrics`, manual reading; $0, no new containers). Disadvantages: lifetime per-replica counters and no watcher, so NFR3 is met only if someone happens to look.
   - **Build basic, extended** (sliding-window counters + a custom watcher container; detection ≈ 75 s). Advantages: one container, $0. Disadvantages: custom alerting code to own and test; no history or dashboards.
   - **Sentry** (free 5K events/month; $26/month for 50K; errors only). Disadvantages: no request denominator, so it cannot evaluate "≥ 1%"; 1% of 400 req/s = 4 errors/s uses up 5,000 events in about 21 minutes; our 503s are handled responses and would need explicit capture; not offline-testable. Advantages: the best stack traces and grouping.
   - **Datadog** (≈ $15-30/host/month, so $180-360/year for one host). Advantages: full metrics, monitors and APM. Disadvantages: account and API key; not offline-testable; lock-in; cost grows per host at 10x.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Error grouping and stack traces** (Sentry's strength); error details stay in the JSON logs.
   2. **Monitoring that survives host loss:** the monitoring stack runs on the same host it watches.
   3. **Edge-level 5xx counting:** nginx-generated 502/504 are not in the app metrics. Partly covered by `ReplicaDown`; full counting from nginx logs is deferred.
   4. **Known gap: no notification channel** (P2-S8 M2). Alerts must be looked at; an alert at night is seen only when someone opens a UI.
   5. **Known gap: monitoring on the same host.** If the host goes down, Prometheus, Alertmanager and Grafana go down with it, and no alert about the outage is raised.
-- **Revisit when (DRAFT):** there is more than one host (monitoring must move off the app host); a support case needs stack traces (add Sentry for errors only); the market moves to B2B (paging and on-call); or someone other than the developer operates the service (add a notification channel).
+- **Revisit when:** there is more than one host (monitoring must move off the app host); a support case needs stack traces (add Sentry for errors only); the market moves to B2B (paging and on-call); or someone other than the developer operates the service (add a notification channel).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0007).
 
 ---
 
@@ -1092,11 +1125,12 @@ Test plan: `phase2-plan.md` section 6 (Phase 1 test updates for AC8 and one or m
     1. **App tier on two hosts or zones behind a redundant or managed load balancer.** App availability becomes 1 − 0.001² ≈ 99.9999%.
     2. **Managed Postgres with an HA standby** (≈ 99.99%).
     Together: ≈ 99.99%, which meets B2B. With an external auth vendor at 0.999, the result drops to 99.89% and still misses B2B. That is a further argument for in-app auth.
-- **Considered (DRAFT):**
+- **Considered:**
   - Counting Socket.IO as its own 0.999 factor next to the app. Rejected: it runs in the same process, so its failures are the app's failures, and multiplying would count the same failure twice.
   - Quoting only the soft figure. Rejected: it is not proven until the degraded-Redis test passes.
-- **Tradeoff (DRAFT):** Given up: a conclusion that holds for B2B or B2G. The architecture meets only the B2C target.
-- **Revisit when (DRAFT):** P2-D1 changes market; any component moves outside the app process (vendor auth, managed real-time); the degraded-Redis test fails (then quote 99.75% only); or measured availability falls below the computed figure.
+- **Tradeoff:** Given up: a conclusion that holds for B2B or B2G. The architecture meets only the B2C target.
+- **Revisit when:** P2-D1 changes market; any component moves outside the app process (vendor auth, managed real-time); the degraded-Redis test fails (then quote 99.75% only); or measured availability falls below the computed figure.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0002).
 
 ---
 
@@ -1107,23 +1141,25 @@ Each choice was approved by the Software Architect. Considered, Tradeoff and Rev
 ### P2-S1. Ownerless documents at migration
 - **Choice:** migration `002` adds `users`, `sessions` and `documents.owner_id` (NOT NULL, FK, index on `(owner_id, updated_at DESC)`). It **deletes** existing rows that have no owner.
 - **Why:** there is no real data (consistent with P1 item 6), hourly backups exist, and a NOT NULL owner keeps FR2 free of an ownerless class of documents.
-- **Considered (DRAFT):** assign existing rows to a bootstrap user (keeps the rows, but creates an artificial account); a nullable `owner_id` (leaves ownerless documents that FR2 cannot cover).
-- **Tradeoff (DRAFT):** documents created before Phase 2 are lost unless restored from a pre-migration dump.
-- **Revisit when (DRAFT):** real pre-Phase-2 data that must be kept turns up.
+- **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** assign existing rows to a bootstrap user (keeps the rows, but creates an artificial account); a nullable `owner_id` (leaves ownerless documents that FR2 cannot cover).
+- **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** documents created before Phase 2 are lost unless restored from a pre-migration dump.
+- **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** real pre-Phase-2 data that must be kept turns up.
 
 ### P2-S2. Test tooling
 - **Choice:** `socket.io-client` as a devDependency (**revises P1 item 7A**, "no test dependencies"). `promtool` runs from the `prom/prometheus` image, with no host install.
 - **Why:** AC3, AC5 and AC6 need a real Socket.IO client. Speaking the protocol by hand would test our own reimplementation instead of the library. `promtool` is the standard way to unit-test alert rules (AC7, NFR3).
-- **Considered (DRAFT):** a hand-written Engine.IO client in the tests (no dependency, but fragile); `promtool` on the host (an extra install step for a clean checkout).
-- **Tradeoff (DRAFT):** the zero-test-dependency rule from Phase 1; one image pull for `promtool`.
-- **Revisit when (DRAFT):** the real-time mechanism changes, or CI provides the tools.
+- **Considered:** a hand-written Engine.IO client in the tests (no dependency, but fragile); `promtool` on the host (an extra install step for a clean checkout).
+- **Tradeoff:** the zero-test-dependency rule from Phase 1; one image pull for `promtool`.
+- **Revisit when:** the real-time mechanism changes, or CI provides the tools.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0013).
 
 ### P2-S3. `doc.html` presentation of a 503 (changes Phase 1 behavior)
 - **Choice:** a quiet inline status "Storage unavailable, retrying" with jittered backoff retries of the same PUT and version, replacing the Phase 1 `alert('Save failed (503)')`. It clears on success. A 409 during a retry goes to the normal banner. A 503 is never treated as a logout.
 - **Why:** with auth depending on the database (P2-D2b), a database outage now also affects session checks. A blocking alert per failed save would interrupt typing, while retries keep the user writing, with the text protected by the draft (R4).
-- **Considered (DRAFT):** keep the Phase 1 alert with no retry (no change, but blocking and manual).
-- **Tradeoff (DRAFT):** a less prominent failure signal; the user may not notice a long outage until the status is read. The Phase 1 UI-contract assertion about the alert changes (marked as an intentional regression).
-- **Revisit when (DRAFT):** users miss long outages, or retries add measurable load during an outage.
+- **Considered:** keep the Phase 1 alert with no retry (no change, but blocking and manual).
+- **Tradeoff:** a less prominent failure signal; the user may not notice a long outage until the status is read. The Phase 1 UI-contract assertion about the alert changes (marked as an intentional regression).
+- **Revisit when:** users miss long outages, or retries add measurable load during an outage.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0006).
 
 ### P2-S4. Base diagram label fix
 - **Choice:** the nginx label in the cumulative diagram now reads "host HTTP_PORT to :80" (Compose maps host `HTTP_PORT` to container port 80).
@@ -1135,9 +1171,10 @@ Approved by the Software Architect at the end of sub-phase 2a. They refine P2-D2
 - **A1. Login rate limit**
   - **Choice:** nginx `limit_req` keyed on the client address: 10 requests/s, burst 50, answer 429 `{ "error": "Too many requests" }`. It covers `/api/auth/login` and `/api/auth/register` on the main path and on `/_replica/app1|app2`, matched case-insensitively and with an optional trailing slash.
   - **Why:** P2-D2b brute-force rule; the variant matching closes the bypass found in the security review.
-  - **Considered (DRAFT):** a per-account limit in the app (stops distributed guessing on one account, but needs state in Postgres and is business logic, Phase 4); no limit (rejected by P2-D2b).
+  - **Considered:** a per-account limit in the app (stops distributed guessing on one account, but needs state in Postgres and is business logic, Phase 4); no limit (rejected by P2-D2b).
   - **Tradeoff:** the limit is keyed on the client address, so users behind one shared address share one budget, and an attacker spread over many addresses is not slowed.
   - **Revisit when (DRAFT):** legitimate users get 429s, or distributed guessing on one account is observed.
+  - **Confirmed (2026-11-24, Phase 6):** Considered explained back by the architect (ADR 0004); Revisit when stays DRAFT.
 - **A2. JSON-only writes, including logout**
   - **Choice:** a POST or PUT without `application/json` gets 415, on document writes, register, login and logout. The UI logout sends `{}`.
   - **Why:** P2-D2b CSRF rule. A cross-site HTML form cannot send `application/json`, so it cannot log a user out (security review finding 4).
@@ -1173,10 +1210,11 @@ Approved by the Software Architect at the end of sub-phase 2a. They refine P2-D2
   - **Why:** a planted second cookie (for example from a sibling subdomain) cannot choose which session is used.
   - **Tradeoff (DRAFT):** a browser that somehow holds two `sid` cookies must log in again.
   - **Revisit when (DRAFT):** the cookie name or scope changes.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay). Applies to the DRAFT fields of A1-A8.
 
 ### P2-S6. Items moved or deferred at the end of 2a (A9)
 Approved by the Software Architect at the end of sub-phase 2a.
-- **Sessions table excluded from backups, built in 2d** (`scripts/backup.sh`, checked by `stack/backup.test.js`). `pg_dump` will skip the data of `sessions` (`--exclude-table-data`). A restore then logs everyone out, and the dumps never hold valid session tokens (they store hashes only, but a stolen dump should not keep sessions alive). Tradeoff (DRAFT): every restore forces a new login.
+- **Sessions table excluded from backups, built in 2d** (`scripts/backup.sh`, checked by `stack/backup.test.js`). `pg_dump` will skip the data of `sessions` (`--exclude-table-data`). A restore then logs everyone out, and the dumps never hold valid session tokens (they store hashes only, but a stolen dump should not keep sessions alive). Tradeoff: every restore forces a new login (confirmed by the architect, 2026-11-24, Phase 6, ADR 0002).
 - **R4 (draft written on every input) and the P2-S3 "retrying" UX move to 2b,** together with the other `doc.html` changes.
 - **`COOKIE_SECURE` stays unset** in `docker-compose.yml`, because the stack serves plain HTTP (TLS is a known gap, P2-D2b) and a `Secure` cookie would never be sent back. Revisit when TLS is added: set it together with TLS.
 
@@ -1189,7 +1227,8 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
   - **Considered (DRAFT):**
     - Drop stale messages with a send timestamp in `edit`. Advantages: no late arrivals. Disadvantages: changes contract C9, depends on clock agreement between clients, gain is cosmetic.
     - Reset the Redis connection when the watchdog fires. Does not help: the commands are already inside Redis.
-  - **Tradeoff (DRAFT):** a peer on the other replica may see a burst of old edits (or a resync) a moment after Redis recovers.
+  - **Tradeoff:** a peer on the other replica may see a burst of old edits (or a resync) a moment after Redis recovers.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0005).
   - **Revisit when (DRAFT):** deltas stop being base-checked (for example a merge/CRDT model), or users report visible flicker after Redis incidents.
 - **B2. Session sweep**
   - **Choice:** every `SESSION_SWEEP_MS` (60 s; 2 s on the test stack) each replica runs one query, `token_hash = ANY(<its sockets' hashes>) AND expires_at > now()`, and disconnects the sockets whose session is not returned. A failed query disconnects nobody.
@@ -1197,19 +1236,22 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
   - **Considered (DRAFT):**
     - Accept the gap. No cost, but a logged-out user keeps reading live edits until the socket drops.
     - A database check on every `edit`. Immediate, but a database read per message (about 4,000/s at MVP peak) and edits would stop during a database outage, against P2-D3c. Rejected.
-  - **Tradeoff (DRAFT):** up to 60 s (plus a socket's reconnect) during which a dead session still receives edits; no revocation during a database outage.
+  - **Tradeoff:** up to 60 s (plus a socket's reconnect) during which a dead session still receives edits; no revocation during a database outage.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0005).
   - **Revisit when (DRAFT):** revocation must be immediate (for example account suspension), or the sweep query shows in database load.
 - **B3. Remote delta while the tab is dirty**
   - **Choice:** a remote delta that arrives while the tab has unsaved local text sets `diverged`, even when its base matches.
   - **Why:** applying it would mix a peer's edit into text that is about to be saved by this tab, which R1-R3 do not define; first save wins (P2-D3b) decides instead.
   - **Considered (DRAFT):** apply it when the base matches (more live, but the base can only match by coincidence once the tab is dirty).
-  - **Tradeoff (DRAFT):** while two tabs type at the same time, neither sees the other's edits live; the "edited in another tab" notice shows.
+  - **Tradeoff:** while two tabs type at the same time, neither sees the other's edits live; the "edited in another tab" notice shows.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0006).
   - **Revisit when (DRAFT):** a merge model (OT/CRDT) is adopted.
 - **B4. Resync rate limit**
   - **Choice:** at most one resync GET per second per tab; a stale GET result is discarded.
   - **Why:** bounds REST load from base mismatches (P1 write/read sizing).
   - **Considered (DRAFT):** no limit (a mismatch storm becomes a GET storm).
-  - **Tradeoff (DRAFT):** a tab that joins while another tab types continuously shows the stored text (up to about 2 s old) until the typist pauses.
+  - **Tradeoff:** a tab that joins while another tab types continuously shows the stored text (up to about 2 s old) until the typist pauses.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0006).
   - **Revisit when (DRAFT):** late joiners must see live text immediately (then send a snapshot on join).
 - **B5. Redis subscriber keeps its offline queue**
   - **Choice:** only the publisher has no offline queue; the subscriber queues its few SUBSCRIBE commands until Redis is reachable, and failed subscribes are retried.
@@ -1221,18 +1263,21 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
   - **Choice:** a PING every 2 s with a 2 s timeout; a timeout is treated as a Redis error. The publisher's command queue is capped at 1,000. Subscribe errors are caught and retried.
   - **Why:** a paused Redis raises no socket error; without the watchdog the degradation is never logged or counted (P2-D3 alert), and without the cap memory grows.
   - **Considered (DRAFT):** the client's socket timeout (reset by every write, so it never fires under load).
-  - **Tradeoff (DRAFT):** up to about 4 s before a hang is detected; publishes beyond 1,000 queued are dropped.
+  - **Tradeoff:** up to about 4 s before a hang is detected; publishes beyond 1,000 queued are dropped.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0005).
   - **Revisit when (DRAFT):** Redis becomes replicated or managed (then use its failover signal).
 - **B7. 503 "retrying" status details (P2-S3)**
   - **Choice:** it also covers network errors; backoff 1, 2, 4 … 30 s with ±20% jitter; other statuses (400, 404, 413) keep the alert.
   - **Why:** a network error during an outage is the same situation for the user as a 503.
-  - **Tradeoff (DRAFT):** a permanent network failure looks like a long outage, not an error.
+  - **Tradeoff:** a permanent network failure looks like a long outage, not an error.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0006).
   - **Revisit when (DRAFT):** offline editing is designed explicitly.
 - **B8. Draft liveness (intentional change to Phase 1 behavior 1d)**
   - **Choice:** each open tab refreshes an `aliveAt` field on its own draft every 5 s, and `pagehide` marks it dead. Another tab never offers or deletes a draft refreshed in the last 15 s.
   - **Why:** R4 writes the draft on every input, so a new tab offered a live tab's typing and its Discard deleted it (review finding 2).
   - **Considered (DRAFT):** keep 1d as is (data loss in the scenario above); a cross-tab lock via `BroadcastChannel` (more code, same effect).
-  - **Tradeoff (DRAFT):** a draft of a tab that crashed is offered only after 15 s; a localStorage write every 5 s per open tab.
+  - **Tradeoff:** a draft of a tab that crashed is offered only after 15 s; a localStorage write every 5 s per open tab.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0006).
   - **Revisit when (DRAFT):** drafts move to the server, or the editor becomes a single-page app.
 - **B9. Socket "unauthorized" checks `/api/auth/me` first**
   - **Choice:** the page goes to login only if `/api/auth/me` answers 401.
@@ -1242,12 +1287,14 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
 - **B10. nginx connection limits**
   - **Choice:** a main config with `worker_connections 8192` and `worker_rlimit_nofile 16384`.
   - **Why:** P2-D3 NFR4 sketch: about 15,000 sockets at 10x, two descriptors per proxied socket.
-  - **Tradeoff (DRAFT):** nginx's main config is now ours to maintain.
+  - **Tradeoff:** nginx's main config is now ours to maintain.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0005).
   - **Revisit when (DRAFT):** more replicas or more nginx workers are added.
 - **B11. `realtime_pubsub_errors_total` moves to 2c**
   - **Choice:** in 2b, pub/sub errors are counted in memory and logged as "cross-replica real-time degraded" at most every 10 s; the test checks the log line. The metric and alert come with Prometheus in 2c.
   - **Why:** the Prometheus endpoint does not exist until 2c.
-  - **Tradeoff (DRAFT):** until 2c, the degradation is visible only in logs.
+  - **Tradeoff:** until 2c, the degradation is visible only in logs.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0005).
   - **Revisit when (DRAFT):** 2c (planned).
 - **B12. Degraded-Redis test on the shared test stack**
   - **Choice:** it runs on the isolated test stack used by the other stack tests; Redis is restored in a `finally` and again in a file-level `after` hook. Stack test files run one at a time (`--test-concurrency=1`), after the api and load tests, so no other test sees the broken Redis. Its memory check is coarse (`docker stats`, under 30 MiB of growth).
@@ -1257,8 +1304,10 @@ Approved by the Software Architect at the end of sub-phase 2b (2026-11-13). They
 - **B13. Synchronous SHA-256 in the page**
   - **Choice:** a small built-in SHA-256, checked against `node:crypto` by a test, instead of the async `crypto.subtle`.
   - **Why:** R1 and R6 compare hashes at the moment an event arrives; an async hash lets the text change in between.
-  - **Tradeoff (DRAFT):** about 60 lines of crypto code to maintain; slower than native for very large documents.
+  - **Tradeoff:** about 60 lines of crypto code to maintain; slower than native for very large documents.
+  - **Confirmed (2026-11-24, Phase 6):** Tradeoff explained back by the architect (ADR 0006).
   - **Revisit when (DRAFT):** documents grow large enough for hashing to show in input latency.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay). Applies to the DRAFT fields left in B1-B13 (B9, B12 and B5 entirely; the Considered and Revisit when fields of the others).
 
 ### P2-S8. Sub-phase 2c implementation choices (M1-M14)
 Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They refine P2-D4 and contract C10. Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
@@ -1266,15 +1315,17 @@ Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They
 - **M1. `HighErrorRate` threshold means "about 1%"**
   - **Choice:** the approved rule `ratio >= 0.01` is kept. The promtool tests check 1.1% (fires after the 1-minute `for`) and 0.9% (never fires), not exactly 1.000%.
   - **Why:** the ratio of two `rate()` values at exactly 1% came out just below 0.01 in floating point, so the exact boundary is not reliable. NFR3 asks for detection of an error spike of about 1%; a 0.1-point band around the threshold does not change that.
-  - **Considered (DRAFT):** lower the threshold to `0.0099` (fires at exactly 1%, but changes the approved rule and fires at 0.99%); rewrite as `5xx >= 0.01 × total` (still floating point, same problem).
-  - **Tradeoff (DRAFT):** an error rate of exactly 1.000% may not alert.
-  - **Revisit when (DRAFT):** the threshold becomes a contractual number (an SLO with a precise boundary).
+  - **Considered:** lower the threshold to `0.0099` (fires at exactly 1%, but changes the approved rule and fires at 0.99%); rewrite as `5xx >= 0.01 × total` (still floating point, same problem).
+  - **Tradeoff:** an error rate of exactly 1.000% may not alert.
+  - **Revisit when:** the threshold becomes a contractual number (an SLO with a precise boundary).
+  - **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0007).
 - **M2. No notification channel**
   - **Choice:** Alertmanager has one receiver, `operator`, with no integrations. Firing alerts are visible in the Alertmanager UI and API and on the Grafana dashboard. NFR3 "detectable" means visible within 5 minutes, not delivered to a person (P2-D4).
   - **Why:** a single operator, no secrets in the stack, and the test proves the alert reaches Alertmanager. Adding a channel later is a configuration change only.
-  - **Considered (DRAFT):** email through SMTP (needs credentials in `.env` and secret handling); a chat webhook (needs an external account; not offline-testable).
-  - **Tradeoff (DRAFT):** nobody is notified; an alert is seen only when someone looks.
-  - **Revisit when (DRAFT):** someone other than the developer operates the service, or an on-call rotation exists (B2B).
+  - **Considered:** email through SMTP (needs credentials in `.env` and secret handling); a chat webhook (needs an external account; not offline-testable).
+  - **Tradeoff:** nobody is notified; an alert is seen only when someone looks.
+  - **Revisit when:** someone other than the developer operates the service, or an on-call rotation exists (B2B).
+  - **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0007).
 - **M3. Route labels for answers given before routing**
   - **Choice:** a 401 or 503 from the session check (before Express matches a route) is labelled with its route template: a UUID path segment becomes `:id`, and the result is kept only if it equals a known route; anything else, including static files, is labelled `other`.
   - **Why:** without it every AC7 503 would be labelled `other`, and 5xx by route (FR4) would be useless. Restricting labels to known routes keeps the label set bounded and puts no document id in a label.
@@ -1290,9 +1341,10 @@ Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They
 - **M5. Monitoring UIs on 127.0.0.1 only**
   - **Choice:** Grafana 3001, Prometheus 9090, Alertmanager 9093, bound to 127.0.0.1, each changeable in `.env`. Test stacks use random host ports and query the APIs from inside the containers.
   - **Why:** the UIs have no authentication (M4), so they must not be reachable from the network; random ports keep tests from colliding with the developer's stack.
-  - **Considered (DRAFT):** publish on all interfaces (reachable by anyone on the network); no host ports at all (the operator would need `docker exec` to look).
-  - **Tradeoff (DRAFT):** remote viewing needs an SSH tunnel.
-  - **Revisit when (DRAFT):** monitoring moves to its own host, or authentication is added in front of it.
+  - **Considered:** publish on all interfaces (reachable by anyone on the network); no host ports at all (the operator would need `docker exec` to look).
+  - **Tradeoff:** remote viewing needs an SSH tunnel.
+  - **Revisit when:** monitoring moves to its own host, or authentication is added in front of it.
+  - **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0007).
 - **M6. Monitoring storage**
   - **Choice:** Prometheus keeps 15 days on a named volume, `prometheus-data`, which is not backed up. Alertmanager has no volume.
   - **Why:** 15 days covers incident review; metrics are rebuildable operational data, not user data.
@@ -1343,6 +1395,7 @@ Approved by the Software Architect at the end of sub-phase 2c (2026-11-13). They
   - **Why:** the endpoint must stay internal (C10) the same way the auth paths cannot be bypassed (P2-S5 A1, A5).
   - **Tradeoff (DRAFT):** none measurable.
   - **Revisit when (DRAFT):** Prometheus scrapes through nginx, or a second metrics path is added.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay). Applies to M3, M4 and M6-M14.
 
 ### P2-S9. Sub-phase 2d verification choices (V0-V5)
 Approved by the Software Architect at the end of sub-phase 2d (2026-11-14). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
@@ -1350,39 +1403,39 @@ Approved by the Software Architect at the end of sub-phase 2d (2026-11-14). Choi
 - **V0. As-built Phase 2 diagram**
   - **Choice:** the cumulative diagram at the top of this file shows the as-built Phase 0 + 1 + 2 system and replaces the approved Phase 0 + 1 diagram, which is kept in git history only (commit `13c19c0` and earlier).
   - **Why:** HowToWork requires one cumulative diagram that matches what was built. It was checked against the code, not copied from the target. Differences from the target: no notification channel (M2), monitoring UIs on 127.0.0.1 only (M5), read-only Grafana (M4), backup changed (P2-S6), `DELETE /api/docs/:id` in the API only.
-  - **Considered (DRAFT):** keep both diagrams in the file (history visible without git, but two diagrams to keep in sync and a longer file).
-  - **Tradeoff (DRAFT):** the Phase 0 + 1 picture is seen only through git history.
-  - **Revisit when (DRAFT):** the next phase changes a component or a connection (the diagram is updated again at its end).
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** keep both diagrams in the file (history visible without git, but two diagrams to keep in sync and a longer file).
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** the Phase 0 + 1 picture is seen only through git history.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** the next phase changes a component or a connection (the diagram is updated again at its end).
 - **V1. NFR1 test: logins alone, through nginx**
   - **Choice:** a test in `tests/load/load.test.js` registers 20 users, then sends 6 logins/s on an open-loop schedule for 60 s (360 logins) through nginx to both replicas, with the rate limit active and no other load, and asserts every status is 200 and p95 < 200 ms. Measured: p50 47 ms, **p95 58 ms** (53 ms in the full run), in line with the P2-D2 estimate of about 50-85 ms.
   - **Why:** the number isolates the password-hash cost that NFR1 depends on (P2-D2). A mutation (scrypt `p` raised 8×) gave p95 278 ms and the test failed.
-  - **Considered (DRAFT):** logins during the 100 writes/s run (more realistic, but a failure would not show whether writes or logins caused it).
-  - **Tradeoff (DRAFT):** login latency under concurrent write load is not measured; same-machine generator, one run.
-  - **Revisit when (DRAFT):** the hash parameters change, logins move to a vendor, or production login p95 (the `auth_login_duration_seconds` histogram) approaches 200 ms.
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** logins during the 100 writes/s run (more realistic, but a failure would not show whether writes or logins caused it).
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** login latency under concurrent write load is not measured; same-machine generator, one run.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** the hash parameters change, logins move to a vendor, or production login p95 (the `auth_login_duration_seconds` histogram) approaches 200 ms.
 - **V2. Fresh-machine deploy time: one-off measurement**
   - **Choice:** the real `stack/deploy.test.js` (clone mode) was run once by hand against an isolated Docker daemon with an empty image store (docker-in-docker). **Result: 44 s** from clone to healthy, including the build and the pull of all 7 images (about 1.4 GB), against the 10-minute budget (P1-NFR5). **This figure is a one-off on this machine's internet connection**, not a precise or general figure. It is not part of `npm test`.
   - **Why:** an empty image store is the honest "new machine" case; a separate daemon left the developer's images untouched.
-  - **Considered (DRAFT):** automate it in `npm test` (repeatable, but needs a privileged docker-in-docker container in the suite).
-  - **Tradeoff (DRAFT):** no regression guard: an image-size or network change is noticed only by measuring again.
-  - **Revisit when (DRAFT):** a large image is added, deploys move to another network or CI, or a deploy gets close to 10 minutes.
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** automate it in `npm test` (repeatable, but needs a privileged docker-in-docker container in the suite).
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** no regression guard: an image-size or network change is noticed only by measuring again.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** a large image is added, deploys move to another network or CI, or a deploy gets close to 10 minutes.
 - **V3. SLA test (AC9) in `tests/docs/sla.test.js`**
   - **Choice:** the test parses the P2-D5 table, recomputes every product, availability (±0.01 percentage points) and downtime per year (±0.1 h), checks every met/missed cell against the target in its column header, and checks the conclusion line against the "Chosen" row and the market chosen in P2-D1. A second test feeds 5 broken copies (product, downtime, cell, conclusion, market changed to B2B) and each must be rejected. It runs first in `npm test` (`npm run test:docs`, no stack).
   - **Why:** AC9 asks for a computed SLA with a conclusion; reading the table from this file keeps the document and the test in step. The self-test shows the checker is not accepting everything.
-  - **Considered (DRAFT):** a hard-coded expected table in the test (simpler, but would not notice when the document changes).
-  - **Tradeoff (DRAFT):** the test depends on the table layout and the wording "target is met" / "target is missed"; a reformat breaks it.
-  - **Revisit when (DRAFT):** P2-D5 is restructured, or the market (P2-D1) changes.
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** a hard-coded expected table in the test (simpler, but would not notice when the document changes).
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** the test depends on the table layout and the wording "target is met" / "target is missed"; a reformat breaks it.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** P2-D5 is restructured, or the market (P2-D1) changes.
 - **V4. Sessions excluded from backups (implements P2-S6 A9)**
   - **Choice:** `scripts/backup.sh` runs `pg_dump --exclude-table-data=sessions`: the table definition is dumped, its rows are not. `stack/backup.test.js` restores a real dump and checks that `sessions` exists with 0 rows (while the source has live sessions) and that `users` is restored. A mutation (flag removed) made the test fail.
   - **Why:** dumps never carry session tokens (even as hashes); a restore forcing a new login is acceptable for B2C.
-  - **Considered (DRAFT):** dump everything (a restore keeps users signed in, but a stolen dump keeps sessions alive until they expire).
-  - **Tradeoff (DRAFT):** every restore logs every user out.
-  - **Revisit when (DRAFT):** sessions move out of Postgres, or a restore must be invisible to users.
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** dump everything (a restore keeps users signed in, but a stolen dump keeps sessions alive until they expire).
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** every restore logs every user out.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** sessions move out of Postgres, or a restore must be invisible to users.
 - **V5. Clean-checkout test also runs the SLA test**
   - **Choice:** `stack/clean-checkout.test.js` runs `npm ci`, `npm run test:docs` and `npm run test:api` in a fresh clone of the committed state.
   - **Why:** AC9 must hold from a clean checkout like every other acceptance criterion.
-  - **Considered (DRAFT):** leave the clean-checkout test as API-only.
-  - **Tradeoff (DRAFT):** the test fails whenever the committed state lacks the docs test (as it did until 2d was committed); it still does not run the stack tests in the clone.
-  - **Revisit when (DRAFT):** a new test group is added (add it to the clone run), or CI takes over the clean-checkout role.
+  - **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):** leave the clean-checkout test as API-only.
+  - **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** the test fails whenever the committed state lacks the docs test (as it did until 2d was committed); it still does not run the stack tests in the clone.
+  - **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** a new test group is added (add it to the clone run), or CI takes over the clean-checkout role.
 
 ---
 
@@ -1407,7 +1460,7 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **FR1:** our logout still deletes the session row and disconnects that session's sockets (C7), so revocation stays immediate.
   - **Cost:** WorkOS pricing: "First 1 million monthly active users free", and AuthKit includes email + password, social login, passkeys and MFA (workos.com/pricing). Scenario S-B peaks at 10,000 + 90,000 × 11 = **1,000,000 MAU in month 12**, exactly at the free limit, so year 1 costs **$0** in both scenarios. Above 1M MAU the price is $2,500/month per extra million.
   - **NFR1** is redefined in P2-E2 (our callback does no password hashing). **NFR5** is recomputed in P2-E5.
-- **Considered (DRAFT):**
+- **Considered:**
   - **A. WorkOS for identity, our sessions stay (chosen).** See Why.
   - **B. WorkOS owns the sessions** (WorkOS sealed-session cookie and short-lived JWT access tokens, our `sessions` table removed).
     - Advantages: less code to own; no database read per request.
@@ -1418,13 +1471,14 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **D. Stay custom, add an identity interface in Phase 3, swap later.**
     - Advantages: no risk now; fits Phase 3's theme.
     - Disadvantages: no Google sign-in; the switch costs more after Phase 3 and Phase 4 add dependents.
-- **Tradeoff (DRAFT):** Given up:
+- **Tradeoff:** Given up:
   1. **Login no longer works offline from the vendor:** a WorkOS outage blocks new logins (existing sessions keep working).
   2. **User records also live at WorkOS:** lock-in, and two user stores to keep in step (our `users` row maps to a WorkOS user id).
   3. **Two session layers** (WorkOS's and ours) that can disagree; see the WorkOS logout/revocation decision still to be approved.
   4. **Control over end-to-end login time** (P2-E2).
   5. **End-to-end login in tests:** clean-checkout tests use a fake WorkOS (P2-E3).
-- **Revisit when (DRAFT):** MAU approaches 1,000,000 or WorkOS pricing changes; WorkOS outages show up in login errors; P2-D1 moves to B2B (AuthKit's enterprise SSO fits this pattern, organizations are added); session lookups show in database CPU at 10x (the P2-D2 trigger still applies to our sessions).
+- **Revisit when:** MAU approaches 1,000,000 or WorkOS pricing changes; WorkOS outages show up in login errors; P2-D1 moves to B2B (AuthKit's enterprise SSO fits this pattern, organizations are added); session lookups show in database CPU at 10x (the P2-D2 trigger still applies to our sessions).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -1441,11 +1495,12 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **Architect's approval:** gives up control over the login time itself in exchange for security and Google sign-in.
   - **Math:** our part is the state check (in memory), one indexed user read or upsert (≈ 1-2 ms) and one session insert (≈ 1-2 ms), so ≈ 5-10 ms against 200 ms. The scrypt cost of ≈ 50 ms (P2-D2) disappears, and with it the libuv thread-pool load in P2-D2's 10x math (NFR4).
   - The end-to-end path has 2 or more round trips over the internet (≈ 300-600 ms, P2-D2 Why), which we cannot control or test from a clean checkout.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Keep NFR1 end-to-end at 200 ms.** Advantage: describes what the user feels. Disadvantage: not achievable with a hosted login, and not testable offline.
   - **End-to-end with a new target (for example p95 < 1 s), measured in production.** Advantage: honest about the user's experience. Disadvantage: no automated test from a clean checkout; depends on WorkOS and Google.
-- **Tradeoff (DRAFT):** the NFR1 number no longer describes what the user feels; a slow WorkOS or Google login shows only in the separate histogram, and nothing fails a test because of it.
-- **Revisit when (DRAFT):** users complain about login time; the WorkOS-call histogram p95 rises above about 1 s; or login moves back in-house.
+- **Tradeoff:** the NFR1 number no longer describes what the user feels; a slow WorkOS or Google login shows only in the separate histogram, and nothing fails a test because of it.
+- **Revisit when:** users complain about login time; the WorkOS-call histogram p95 rises above about 1 s; or login moves back in-house.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -1461,11 +1516,12 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - HowToWork: every acceptance criterion has an automated test that runs from a clean checkout. A clean checkout has no WorkOS secrets (the P2-D2 testability argument).
   - The fake keeps AC1-AC4 meaningful: they test *our* callback, sessions, revocation and ownership, which is the code we own.
   - The opt-in test catches the fake drifting away from the real WorkOS API.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Real WorkOS staging in every run.** Advantage: no drift. Disadvantages: secrets needed in every checkout; network-dependent and flaky; breaks the clean-checkout rule.
   - **Replace the WorkOS SDK inside the app process (in-process mock).** Advantage: fastest. Disadvantages: does not exercise the HTTP path; puts test seams into the app.
-- **Tradeoff (DRAFT):** the fake can diverge from the real WorkOS, and only the opt-in test notices, only when someone runs it. Google sign-in is never tested automatically.
-- **Revisit when (DRAFT):** the opt-in test fails while the default suite passes (the fake drifted); or CI with stored secrets exists (then run the opt-in test there on every change).
+- **Tradeoff:** the fake can diverge from the real WorkOS, and only the opt-in test notices, only when someone runs it. Google sign-in is never tested automatically.
+- **Revisit when:** the opt-in test fails while the default suite passes (the fake drifted); or CI with stored secrets exists (then run the opt-in test there on every change).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0013).
 
 ---
 
@@ -1480,11 +1536,12 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
 - **Why:**
   - Without TLS, the session cookie and the one-time login code travel in plain text and can be stolen on the network.
   - WorkOS states for sign-out URLs: "The protocol of the URL must not be http: in production environments" (workos.com/docs/user-management/sessions).
-- **Considered (DRAFT):**
+- **Considered:**
   - **Build TLS inside 2e.** Advantage: closes the gap early. Disadvantage: certificates and nginx work in 2e for a system that only runs locally.
   - **Keep it a known gap with no gate.** Rejected: a live system with an identity provider over plain HTTP leaks session tokens.
-- **Tradeoff (DRAFT):** until go-live, cookies and codes travel unencrypted on the local machine; acceptable only on localhost.
-- **Revisit when (DRAFT):** the first non-local deployment is planned; then TLS gets its own decision (for example, TLS at nginx with Let's Encrypt, or a managed load balancer).
+- **Tradeoff:** until go-live, cookies and codes travel unencrypted on the local machine; acceptable only on localhost.
+- **Revisit when:** the first non-local deployment is planned; then TLS gets its own decision (for example, TLS at nginx with Let's Encrypt, or a managed load balancer).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -1508,10 +1565,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
     1. 0.999 is the worksheet's baseline, not WorkOS's published SLA (not checked).
     2. **The factor is conservative:** with P2-E1, a WorkOS outage blocks only *new* logins. Users with a session keep editing. Multiplying by 0.999 counts a login-only outage as a full outage.
     3. P2-D5's notes still apply: the DB baseline assumes managed Postgres, and everything runs on one host.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Count WorkOS as 1.0** because existing sessions survive an outage. Advantage: closer to what users experience. Disadvantage: hides that new users and users whose session expired cannot log in.
-- **Tradeoff (DRAFT):** about 8.8 h/year more modelled downtime than P2-D5; B2B (99.9%) moves further away (with the P2-D5 gap-analysis fixes, 99.89% instead of 99.99%).
-- **Revisit when (DRAFT):** P2-D1 changes market; WorkOS publishes an SLA below 99.9%; or measured login failures caused by WorkOS exceed the modelled 8.76 h/year.
+- **Tradeoff:** about 8.8 h/year more modelled downtime than P2-D5; B2B (99.9%) moves further away (with the P2-D5 gap-analysis fixes, 99.89% instead of 99.99%).
+- **Revisit when:** P2-D1 changes market; WorkOS publishes an SLA below 99.9%; or measured login failures caused by WorkOS exceed the modelled 8.76 h/year.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0002).
 
 ---
 
@@ -1529,10 +1587,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
     5. the app is **published** in Google (otherwise users get "Access Blocked");
     6. no extra scopes, so Google app verification is not needed for sign-in.
 - **Why:** building and testing 2e needs no Google setup; the production setup is a known checklist and does not change our code (only WorkOS Dashboard configuration).
-- **Considered (DRAFT):**
+- **Considered:**
   - **Our own Google client from the start.** Advantage: our branding on Google's screen from day one. Disadvantage: Google Console work and one more secret during development.
-- **Tradeoff (DRAFT):** during 2e, Google's consent screen shows WorkOS's name and logo; the production Google client is untested until go-live.
-- **Revisit when (DRAFT):** the first non-local deployment; or a demo needs our own branding.
+- **Tradeoff:** during 2e, Google's consent screen shows WorkOS's name and logo; the production Google client is untested until go-live.
+- **Revisit when:** the first non-local deployment; or a demo needs our own branding.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -1551,11 +1610,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
      - **(a) Hash import:** one user with a known password is imported and logs in with that password in staging. *Result (2e-1, 2026-11-16): **passed.*** `tests/workos/staging.test.js` (opt-in) hashes an 8-character lowercase password exactly as `server.js` does, converts it with `scripts/workos-hash.js`, imports it with `email_verified: true`, logs in with the password through the WorkOS API (200, same user id), and is rejected with a wrong password (400 `invalid_credentials`). Mutation checks: a salt encoded as text instead of bytes, or a wrong key length, are rejected, so WorkOS uses the salt as decoded bytes like our code. Further findings: (1) a password below the WorkOS policy (10 characters, complexity 3) still logs in after import, so existing users are not locked out by the policy; (2) a user imported with `email_verified: false` gets 403 `email_verification_required` on password login (a one-time email code); (3) the staging environment routes `@example.com` to a seeded test SSO connection (`sso_required`), so tests use `@example.net`.
      - **(b) Google linking (architect's addition):** an imported email/password user then signs in with Google using the same email; check whether WorkOS links it to the same WorkOS user (same user id) or creates a second user. **If WorkOS does not link them, work stops and the consequence for existing users is brought to the architect before continuing.** *Result (2e-1, 2026-11-16, run by the architect with `tests/workos/linking-check.js`): **linked, in both import modes.*** Round 1, imported with `email_verified: false`: the Google sign-in returned the same WorkOS user id (`authentication_method` GoogleOAuth), 1 user with that email. Round 2, imported with `email_verified: true`: the same result. The WorkOS event log (read by the agent) confirms both rounds and adds one fact: **in round 1 the Google sign-in changed the user's `email_verified` from false to true** (`user.updated` event). The work does not stop; the consequence of that fact is recorded in P2-E11.
 - **Why:** users keep their passwords, documents keep their owners, nobody is logged out, and there is a way back. Plain `scrypt` in PHC format is a supported import type (`bcrypt, scrypt, firebase-scrypt, ssha, ssha256, pbkdf2, and argon2`, workos.com/docs/reference/user-management/user/create). The documentation does not say whether the salt is used as decoded bytes (as our code does), so check (a) proves it.
-- **Considered (DRAFT):**
+- **Considered (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):**
   - **Everyone resets their password.** Advantage: simplest, no hash conversion. Disadvantage: every user is interrupted.
   - **Switch with no rollback flag.** Advantage: less code. Disadvantage: no way back if the WorkOS path fails in production.
-- **Tradeoff (DRAFT):** for one release, two login paths exist in the code; the user record lives in two places that must stay in step.
-- **Revisit when (DRAFT):** check (a) fails (then the migration moves to password resets); check (b) shows no linking (then the architect decides how existing users are matched); or the rollback flag is still in the code after one release.
+- **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** for one release, two login paths exist in the code; the user record lives in two places that must stay in step.
+- **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** check (a) fails (then the migration moves to password resets); check (b) shows no linking (then the architect decides how existing users are matched); or the rollback flag is still in the code after one release.
 
 ---
 
@@ -1569,12 +1628,13 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
 - **Why:**
   - A webhook needs a public HTTPS endpoint, which waits for go-live (P2-E4).
   - In B2C nobody except us manages users in WorkOS, so WorkOS-side changes are rare and made by us.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Poll the WorkOS Events API from the app.** Advantage: works without a public address, could be in 2e. Disadvantage: a third background job (next to the sweep and metrics); a cursor to store.
   - **Webhook in 2e.** Advantage: immediate. Disadvantage: needs a tunnel or TLS now.
-- **Tradeoff (DRAFT):** WorkOS-side deletions and revocations do not reach our sessions automatically.
+- **Tradeoff:** WorkOS-side deletions and revocations do not reach our sessions automatically.
 - **Open risk (recorded at the architect's request):** **a user deleted, or a session revoked, in the WorkOS Dashboard keeps access through our session for up to 7 days** (our session expiry, P2-D2), including open sockets, unless the runbook step is done. Owner: Software Architect. Status: open.
-- **Revisit when (DRAFT):** going live with HTTPS; or the first time anyone besides us manages users in WorkOS.
+- **Revisit when:** going live with HTTPS; or the first time anyone besides us manages users in WorkOS.
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
@@ -1601,6 +1661,7 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **Keep `POST /api/auth/login` and `/register` as aliases that answer with a redirect URL.** Advantage: old clients keep working. Disadvantage: two ways to do one thing; we have no other clients.
 - **Tradeoff (DRAFT):** the login contract is now a browser redirect flow, so non-browser clients cannot log in with email and password through our API.
 - **Revisit when (DRAFT):** a non-browser client (mobile app, CLI) is planned.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay).
 
 ---
 
@@ -1613,11 +1674,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **Sub-phases:** 2e-1 WorkOS staging checks (stop and report if localhost is refused or Google linking fails); 2e-2 login through WorkOS; 2e-3 import and cutover; 2e-4 verification and documentation.
   - **Test plan:** `phase2e-plan.md` section 3. **AC1 (architect's change):** the existing "salted password hashes" check is **kept for the legacy login path** while the rollback flag exists; **added:** "no password material is stored for users created through WorkOS"; **added for the removal step:** when the flag and scrypt are removed, a test asserts that `password_hash` is cleared or dropped for imported users too.
 - **Why:** the order puts the three unknowns (localhost callback, hash import, Google linking) first, before any code depends on them; the AC1 change keeps the hash guarantee for as long as hashes are still created, and closes it when they are removed, so no stored hash is left behind unchecked.
-- **Considered (DRAFT):**
+- **Considered (not carried into an ADR; closed 2026-11-24, Phase 6):**
   - **Replace the AC1 hash check outright** (the first proposal). Advantage: one check fewer. Disadvantage: the legacy path would still create hashes with no test, and imported hashes could stay in the database after the removal.
   - **One sub-phase for login and import together.** Advantage: fewer gates. Disadvantage: a failed import would block the login work.
-- **Tradeoff (DRAFT):** four gates make 2e slower; the removal-step test runs only when that later step happens.
-- **Revisit when (DRAFT):** a 2e-1 check fails (the plan changes before 2e-2); or the removal step is scheduled (then its test is written first).
+- **Tradeoff (not carried into an ADR; closed 2026-11-24, Phase 6):** four gates make 2e slower; the removal-step test runs only when that later step happens.
+- **Revisit when (not carried into an ADR; closed 2026-11-24, Phase 6):** a 2e-1 check fails (the plan changes before 2e-2); or the removal step is scheduled (then its test is written first).
 
 ---
 
@@ -1632,11 +1693,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - **What this protects against ("pre-account hijacking"):** someone registered *another person's* email in our app before the owner did, and knows that password. With "not verified", that person cannot log in with the password without a code from the owner's mailbox.
   - **Limit found in 2e-1 (P2-E7 b):** a Google sign-in by the real owner **links** to the imported user **and sets `email_verified` to true**. After that, the protection above depends on whether WorkOS still accepts the old imported password for that user. This is not known yet: **open check (c)**.
 - **Open check (c) (SUPERSEDED with this decision, not run):** import a user as "not verified" with a known throwaway password, sign in with Google as the owner, then try the password. *Result: not run yet.* If the password still works, the pre-account-hijacking risk stays open for every existing user who later signs in with Google, and this decision comes back to the architect (the alternative below closes it).
-- **Considered (DRAFT):**
+- **Considered (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):**
   - **Import as "verified".** Advantage: no extra step for existing users. Disadvantage: the password of a squatted email works at once; we would state an ownership we never checked.
   - **Import without password hashes** (every existing user resets their password by email or uses Google). Advantage: closes pre-account hijacking completely, because no password survives the import. Disadvantage: every existing user is interrupted once.
-- **Tradeoff (DRAFT):** every existing user enters one email code at their first password login after the cutover.
-- **Revisit when (DRAFT):** check (c) shows the old password still works after a Google link; or the number of existing users makes the one-time code a support burden.
+- **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** every existing user enters one email code at their first password login after the cutover.
+- **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** check (c) shows the old password still works after a Google link; or the number of existing users makes the one-time code a support burden.
 
 ---
 
@@ -1649,11 +1710,11 @@ Opened on 2026-11-16. **Open risk:** WorkOS-side deletions and revocations reach
   - The WorkOS staging policy (as set by the architect on 2026-11-16) is at least 10 characters, complexity 3. It applies on WorkOS's hosted pages, which show their own messages, so the WorkOS path needs no policy text of ours.
   - The legacy path lives for one release only, and 2e-1 showed that passwords below the WorkOS policy still log in after import (P2-E7 a), so a legacy registration made during a rollback is not lost at the next import.
   - Copying WorkOS's "complexity 3" rule into our code would duplicate a rule we do not own.
-- **Considered (DRAFT):**
+- **Considered (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):**
   - **Disable registration on the legacy path.** Advantage: no new weaker passwords, and no users created only in our database. Disadvantage: nobody can sign up during a rollback.
   - **Raise the legacy rule to 10 characters.** Advantage: closer to the WorkOS policy. Disadvantage: still not the same rule (no complexity check); more code for one release.
-- **Tradeoff (DRAFT):** users registered during a rollback can have passwords weaker than the WorkOS policy, and they exist only in our database until the import runs again (the import is idempotent, P2-E7).
-- **Revisit when (DRAFT):** the rollback flag is used for longer than one release; or the WorkOS password policy is changed.
+- **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** users registered during a rollback can have passwords weaker than the WorkOS policy, and they exist only in our database until the import runs again (the import is idempotent, P2-E7).
+- **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** the rollback flag is used for longer than one release; or the WorkOS password policy is changed.
 
 ---
 
@@ -1663,32 +1724,36 @@ Approved by the Software Architect on 2026-11-16, before 2e-2 started (option an
 - **L1. The app talks to WorkOS with plain `fetch`**
   - **Choice:** three calls without an SDK: build the authorize URL, exchange the code (`POST /user_management/authenticate`), build the logout URL. The WorkOS base URL is a setting, so tests point it at the fake WorkOS.
   - **Why:** no new dependency (P1 item 7A); the fake WorkOS stays a plain HTTP server; the opt-in staging test already calls the same endpoints.
-  - **Considered (DRAFT):** the `@workos-inc/node` SDK (maintained helpers and types, but a dependency for three calls, and the fake would have to match the SDK's expectations).
-  - **Tradeoff (DRAFT):** WorkOS API changes are ours to follow; nothing warns us at upgrade time except the opt-in test.
+  - **Considered:** the `@workos-inc/node` SDK (maintained helpers and types, but a dependency for three calls, and the fake would have to match the SDK's expectations).
+  - **Tradeoff:** WorkOS API changes are ours to follow; nothing warns us at upgrade time except the opt-in test.
   - **Revisit when (DRAFT):** we use more WorkOS features (organizations, events, MFA management), or the opt-in test breaks on an API change.
+  - **Confirmed (2026-11-24, Phase 6):** Considered and Tradeoff explained back by the architect (ADR 0004); Revisit when stays DRAFT.
 - **L2. Two static login pages while the rollback flag exists**
   - **Choice:** the server serves `login.html` (two buttons) in `workos` mode and `login-legacy.html` (the current form) in `custom` mode, at the same `/login.html` address.
   - **Why:** no new endpoint (no contract change); the legacy page is deleted together with the flag.
-  - **Considered (DRAFT):** one page that asks the server which mode is on (one page, but a new endpoint and a contract change).
-  - **Tradeoff (DRAFT):** two pages to keep in step for one release.
-  - **Revisit when (DRAFT):** the rollback flag is removed (then the legacy page goes).
+  - **Considered (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** one page that asks the server which mode is on (one page, but a new endpoint and a contract change).
+  - **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** two pages to keep in step for one release.
+  - **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** the rollback flag is removed (then the legacy page goes).
 - **L3. Mapping a WorkOS user to our `users` row on the callback**
   - **Choice:** (1) by `workos_user_id`; (2) if there is none, by email **only when WorkOS reports `email_verified: true`**, and the WorkOS id is then stored on that row; (3) otherwise a new row is created. **Architect's addition:** the fake WorkOS and the tests cover `email_verified: false`: no match by email, a new user row is created.
   - **Consequence found while implementing (needs the architect's confirmation):** `users.email` is unique, so step (3) cannot create a second row with an email that already exists. For `email_verified: false` **and** an email that already belongs to another row, the callback creates no session and sends the browser to `/login.html?error=account_conflict`. In practice this needs an unverified WorkOS user whose email already exists in our table, which WorkOS normally prevents (an imported unverified user must confirm a code before login, P2-E7 a).
   - **Why:** an existing user keeps their documents even if their import failed; an account is never attached by an email nobody proved.
-  - **Considered (DRAFT):** by `workos_user_id` only (an unimported legacy user would get a second, empty account).
-  - **Tradeoff (DRAFT):** a user whose email is unverified at WorkOS and already in our table cannot log in until WorkOS has verified the email.
-  - **Revisit when (DRAFT):** the import (2e-3) has stored every `workos_user_id` (then step 2 is only a safety net), or users change their email at WorkOS.
+  - **Considered (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** by `workos_user_id` only (an unimported legacy user would get a second, empty account).
+  - **Tradeoff (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** a user whose email is unverified at WorkOS and already in our table cannot log in until WorkOS has verified the email.
+  - **Revisit when (superseded, not carried into an ADR; closed 2026-11-24, Phase 6):** the import (2e-3) has stored every `workos_user_id` (then step 2 is only a safety net), or users change their email at WorkOS.
 - **L4. `PUBLIC_ORIGIN` setting for the addresses WorkOS sends the browser back to**
   - **Choice:** the callback and sign-out addresses are built from a `PUBLIC_ORIGIN` setting (default `http://localhost:${HTTP_PORT}`), not from the request's `Host` header.
   - **Why:** a forged `Host` header cannot change where WorkOS sends the one-time code.
   - **Considered (DRAFT):** the request's `Host` header (no setting, but attacker-controlled input decides the redirect target).
   - **Tradeoff (DRAFT):** one more setting to get right per deployment; a wrong value breaks login (WorkOS refuses an unregistered address).
   - **Revisit when (DRAFT):** the app is served from more than one public address.
+- **Phase 6 (2026-11-24):** not in an ADR; kept as recorded, unconfirmed (the DRAFT markers stay). Applies to L1 Revisit when and L4.
 
 ---
 
 ## P2-S11. Sub-phase 2e-2 implementation findings (1-6) and test-stack DNS fix
+
+**Phase 6 (2026-11-24):** closed as not carried into an ADR; the DRAFT fields below are not confirmed.
 Approved by the Software Architect on 2026-11-16, after the architect's manual check against the WorkOS staging environment passed (email and password sign-in, Google sign-in, logout asks for credentials again, return to the document after sign-in). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
 
 1. **Return path through WorkOS.** `GET /api/auth/login` accepts `?next=` (a same-origin path, checked again on the server); the callback returns there instead of always to `/`. Keeps the Phase 2a behaviour of the login page. Considered: always `/index.html` (simpler, but a user opening a document link lands on the list). Revisit when: other return targets are needed.
@@ -1715,15 +1780,18 @@ Approved by the Software Architect on 2026-11-16, after the architect's manual c
   - There are no real users (architect, 2026-11-16), so P2-E7's import, P2-E11's import mode, P2-E12's legacy rule and open check (c) protect nothing.
   - One login path instead of two: less code, no rollback path to keep secure, and AC1 check (3) can run at once.
   - The backup first keeps the data recoverable if the assumption "no real users" turns out wrong.
-- **Considered (DRAFT):**
+- **Considered:**
   - **Import as planned (P2-E7).** Advantage: users and documents survive. Disadvantage: import script, hash conversion, rollback flag and two login paths for one release, all for users who do not exist.
   - **Keep the data, remove only the legacy login.** Advantage: nothing deleted. Disadvantage: legacy rows without a WorkOS id stay attached only by verified email (L3 step 2), and their password hashes would have to be cleared anyway.
-- **Tradeoff (DRAFT):** all current accounts and documents are gone from the running system (only in the backup); there is no rollback to the custom login; deploying from the README now needs a WorkOS environment (P1-NFR5's "clean machine" includes a WorkOS account).
-- **Revisit when (DRAFT):** real users exist before a future identity change (then a migration like P2-E7 is needed again); or WorkOS must be replaced (there is no fallback login).
+- **Tradeoff:** all current accounts and documents are gone from the running system (only in the backup); there is no rollback to the custom login; deploying from the README now needs a WorkOS environment (P1-NFR5's "clean machine" includes a WorkOS account).
+- **Revisit when:** real users exist before a future identity change (then a migration like P2-E7 is needed again); or WorkOS must be replaced (there is no fallback login).
+- **Confirmed (2026-11-24, Phase 6):** Considered, Tradeoff and Revisit when explained back by the architect (ADR 0004).
 
 ---
 
 ## P2-S12. Sub-phase 2e-3 implementation choices (W1-W4)
+
+**Phase 6 (2026-11-24):** closed as not carried into an ADR; the DRAFT fields below are not confirmed.
 Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-plan.md` section 5.1). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
 
 - **W1. Backup and wipe by a one-shot script.** `scripts/wipe-data.sh --yes`, run by hand in the `backup` service (`docker compose run --rm --no-deps backup sh /scripts/wipe-data.sh --yes`): `pg_dump` to `BACKUP_DIR/manual/collabdocs-pre-wipe-<UTC time>.dump` (session rows excluded, P2-S9 V4; the folder is never pruned), `pg_restore --list` check, then one transaction `TRUNCATE documents, sessions, users`. Without `--yes`, or if the dump fails or is unreadable, nothing is wiped. Considered: the wipe inside migration 004 (automatic, but any upgrading instance loses its data and the backup depends on memory). Tradeoff: one manual step. Revisit when: a second instance with real data exists.
@@ -1734,6 +1802,8 @@ Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-pl
 ---
 
 ## P2-S13. Sub-phase 2e-4 verification and documentation choices (F1-F4)
+
+**Phase 6 (2026-11-24):** closed as not carried into an ADR; the DRAFT fields below are not confirmed.
 Approved by the Software Architect on 2026-11-16 (option analysis in `phase2e-plan.md` section 6.1). Choice is approved; **Considered, Tradeoff and Revisit when are DRAFT**.
 
 - **F1. P2-D5's table:** the P2-E5 rows are the "Chosen" rows (99.75% soft, 99.65% strict); the 2a-2d rows stay as "Before 2e (not chosen any more)", so the cost of moving login out of the process is visible. The AC9 test reads the new rows. Considered: only the new rows. Revisit when: P2-D5 is restructured or the market changes.
@@ -3091,7 +3161,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
 
 # Phase 5: Application layer (use cases, DTOs, error mapping, consuming domain events)
 
-**Status: Phase 5 complete (2026-11-23):** plan `761d394`, 5a `3113e16`, 5b `e554fdf`, 5c `49e6145`, 5d `78c0100`, 5e (verification and documents) committed when the architect says so. Summary for Phase 6: `phase5-summary.md`. **Originally:** Phase 5 plan approved (2026-11-22). Plan, audit and option analysis: `phase5-plan.md` (the D1 audit of every handler, three independent perspectives: strict DDD, smallest diff, testability). Decision order approved 2026-11-22: P5-D1 use case boundaries, P5-D2 DTOs, P5-D3 error mapping, P5-D4 side-effect coordination (including phantom events / outbox and the P4-D5 5a exception), P5-D5 `src/application/` and the merged import-rule test, P5-D6 freezing the Phase 4 test files (after P5-D5), P5-D7 P3-A revisit.
+**Status: Phase 5 complete (2026-11-23):** plan `761d394`, 5a `3113e16`, 5b `e554fdf`, 5c `49e6145`, 5d `78c0100`, 5e `ca42573` (verification and documents). Summary for Phase 6: `phase5-summary.md`. **Originally:** Phase 5 plan approved (2026-11-22). Plan, audit and option analysis: `phase5-plan.md` (the D1 audit of every handler, three independent perspectives: strict DDD, smallest diff, testability). Decision order approved 2026-11-22: P5-D1 use case boundaries, P5-D2 DTOs, P5-D3 error mapping, P5-D4 side-effect coordination (including phantom events / outbox and the P4-D5 5a exception), P5-D5 `src/application/` and the merged import-rule test, P5-D6 freezing the Phase 4 test files (after P5-D5), P5-D7 P3-A revisit.
 - Fields marked **DRAFT** are not final until the architect confirms they can explain them.
 - In Phase 5 documents, FRn/NFRn/ACn mean Phase 5 ids; earlier ids carry their prefix (P2-, P3-, P4-).
 
@@ -3442,6 +3512,7 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - Merging the Phase 1-2 guard into the new one: one guard file, but it would change a file frozen with no exceptions.
 - **Tradeoff:** an allow-list of two modified files during Phase 5; two guard files (Phase 1-2, Phase 4) instead of one.
 - **Revisit when:** Phase 6 starts (re-baseline at the last Phase 5 commit); a Phase 5 sub-phase must change another prior test file (a new decision).
+- **Revisit note (2026-11-24, Phase 6):** the trigger "Phase 6 starts" fired; the re-baseline was replaced by a second check, and the guard stays at `91fe0fd` (P6-D1). The pinned files (`tests/unit/golden-shapes.test.js`, `tests/unit/key-pins.test.js`) are not re-baselined: they stay pinned by sha256, and since they exist at `ca42573` the P6-D1 check covers them too.
 - **Amendment (2026-11-22, approved by the Software Architect in the 5a review): the 5a characterization files are pinned by content hash.** The guard holds a second list, `pinned`: `tests/unit/golden-shapes.test.js` and `tests/unit/key-pins.test.js`, each with its sha256; any change to either fails the guard. **Reason:** the P5-D2 characterization tests are the proof that the move changed no byte, but they did not exist at `91fe0fd`, so the byte check alone does not cover them; a later sub-phase could edit the proof together with the code. **Effect:** a sixth guard check and a sixth mutation check (edit a golden test, the guard fails). Changing a pinned file needs a new decision, like any other frozen file; the list is re-baselined with the rest at the start of Phase 6.
 
 ## P5-D7. P3-A revisit (suite speed)
@@ -3458,3 +3529,68 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - **B: shorten now** (stack files in parallel test projects, or the P4-D4 floor injected in tests). Advantage: a faster run. Disadvantages: flaky timing on one machine, or a changed Phase 4 test and domain constant.
 - **Tradeoff:** about 24 minutes for the full run before each commit.
 - **Revisit when:** a full run passes 30 minutes; the stack group passes 20 minutes; Phase 6 starts; CI becomes the bottleneck.
+- **Revisit note (2026-11-24, Phase 6):** the trigger "Phase 6 starts" fired; `npm test` is kept as it is, with one full run at the end of Phase 6 (P6-D2).
+
+---
+
+# Phase 6: Capstone analysis (ADR portfolio, scaling roadmap, pattern and architecture analyses)
+
+**Status: PLAN in progress (started 2026-11-24).** Phase 6 is analysis only: it changes no code the server runs. Deliverables (worksheet): `adrs/NNNN-slug.md` (a view of this log, past decisions only), `scaling-roadmap.md`, `phase6-analysis.md`, and an optional PoC on a branch cut from `CollabDoc` and never merged into it. The Phase 6 verdicts (CQRS, Event Sourcing, microservices, pick-one / pick-never) are recorded in `phase6-analysis.md` and in this log, not as new ADRs.
+- Fields marked **DRAFT** are not final until the architect confirms they can explain them.
+- In Phase 6 documents, ACn means a Phase 6 id; earlier ids carry their prefix (P2-, P3-, P4-, P5-).
+
+## Context
+
+### Requirements referenced
+| AC | Acceptance criterion |
+|---|---|
+| AC1 | The ADR portfolio covers the material decisions of Phases 1-5; each ADR has Context / Decision / Alternatives Considered / Consequences with substantive content; alternatives are real options with honest tradeoffs. |
+| AC2 | The scaling roadmap has progressive stages with concrete break points, architectural changes and rough cost per stage. |
+| AC3 | The analysis document covers all five analyses, grounded in this codebase (file and class names, phase decisions). |
+| AC4 | (Only if the PoC is attempted) the PoC branch exists, the prototype runs, and a one-page write-up compares what was learned with what the analysis predicted. |
+| AC5 | All Phase 1-5 tests still pass; no regression. |
+
+Worksheet constraints: no major architectural rewrites (the optional PoC, on its own branch, is the only code change the worksheet permits); ADRs reflect decisions actually made; all previous tests still pass.
+Automated checks (architect, 2026-11-24): AC1-AC3 are checked for structure only (ADR file names, the four headings, every file path cited in `phase6-analysis.md` exists in the repo); content quality is judged by a fresh reviewer, not a test.
+
+## P6-D1. Test baseline (P5-D6 revisit)
+
+**Affects:** AC5; P5-D6 ("Revisit when: Phase 6 starts"); the worksheet constraint "the PoC is the only code change". **Status:** final (Option A approved, and every field explained back and confirmed by the architect, 2026-11-24).
+
+- **Choice:**
+  - The P5-D6 guard `tests/unit/phase4-tests-unchanged.test.js` stays as it is, at `91fe0fd`; it is not edited.
+  - Phase 6 adds only new test files, in `tests/docs/`; the only existing test file that changes is `tests/test-counts.json` (the docs floor rises).
+  - A new Phase 6 check (see P6-D2) asserts that no test file that existed at `ca42573` (the last Phase 5 commit) is modified, deleted or renamed, except `tests/test-counts.json`, whose floors may only rise.
+- **Why:**
+  - The worksheet's constraint 1 is read literally: the PoC is the only code change permitted, so every test file added is a deliberate, recorded exception, and the smallest one is chosen.
+  - Adding files needs no change to a guarded file: the P5-D6 guard checks only files that existed at `91fe0fd` (status D, M, R, T), and the `tests/docs/*.test.js` glob already picks up new files, so the guarded `package.json` scripts stay unchanged.
+  - Without the second check, the test files Phase 5 added (`layers.test.js`, `route-shape`, `error-table`, `effect-error`, `socket-mapping`, the `application-*` tests, `helpers/application.js`, the guard itself) and the two allow-listed files (`tests/fakes/test-app.js`, `tests/unit/public-collision.test.js`) would be unguarded; the check closes that gap without editing the guard.
+- **Considered:**
+  - **A: only new `tests/docs/` checks, the guard kept at `91fe0fd`, extended by the Phase 6 check (chosen).** Advantage: no existing test file edited except the floors; the smallest exception to constraint 1. Disadvantage: P5-D6's planned re-baseline is not done; protection comes from a second check.
+  - **B: A plus the re-baseline of the guard at `ca42573`.** Advantage: one guard, the allow-list closed, as P5-D6 planned. Disadvantage: edits an existing test file, a larger exception to constraint 1, and the guard needs its mutation checks again.
+  - **C: no code at all.** Advantage: constraint 1 followed to the letter. Disadvantage: AC1-AC5 have no automated test (against the working rules); "no runtime change" proven by review only.
+- **Tradeoff:** P5-D6's planned re-baseline is not done; protection of the prior test files comes from a second check, not from the guard; adding test files is a recorded exception to the worksheet's "only the PoC changes code".
+- **Revisit when:** a later phase changes runtime code or prior tests again; then a real re-baseline is needed.
+
+## P6-D2. Proving no runtime change, and the suite-speed revisit (P3-A / P5-D7)
+
+**Affects:** AC5; P3-A and P5-D7 ("Revisit when: Phase 6 starts"); the test-run rule. **Status:** final (Option B approved, and every field explained back and confirmed by the architect, 2026-11-24).
+
+- **Choice:**
+  - A new check `tests/docs/phase6-no-runtime-change.test.js`, run with every docs run (before each commit, and in the fresh clone by `tests/stack/clean-checkout.test.js` after it):
+    - `git diff --name-only ca42573` and the untracked files (`git ls-files --others`) over `src/`, `public/`, `server.js`, `scripts/`, `db/`, `nginx/`, `monitoring/`, `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, `package.json`, `package-lock.json` are both empty;
+    - the P6-D1 assertion on the prior test files.
+  - Mutation checks (five): a `src/` file changed; `tests/fakes/test-app.js` changed; a new untracked file in `src/`; a prior test file deleted; a floor lowered in `tests/test-counts.json`. Each must fail the check; all restored.
+  - While the check passes, the test-run rule applies: `npm run test:unit` and `npm run test:docs` before each commit, the clean-checkout and clone-mode deploy tests after it.
+  - **One full `DEPLOY_SOURCE=worktree npm test` at the end of Phase 6**, before the summary commit.
+  - **P3-A / P5-D7: keep `npm test` as it is** (the trigger "Phase 6 starts" fired; the answer is unchanged).
+- **Why:**
+  - AC5: if no runtime file and no prior test file changed since `ca42573`, the code under test is the code that last passed.
+  - The last full run was at the end of 5d, before the 5d review fixes (those were re-run as unit, api and the five real-time stack tests, 109/109), so `ca42573` itself never had one complete `npm test`; the one final run closes that gap and also catches drift from the floating image tags (`node:22-alpine`, `postgres:16-alpine`, `redis:7-alpine`, `nginx:1.27-alpine`).
+  - Splitting or shortening the suite would change the runner, the guarded `package.json` scripts and timing-sensitive tests, against constraint 1 and AC5.
+- **Considered:**
+  - **A: the diff check only, no full run.** Advantage: no 24-minute runs. Disadvantage: `ca42573` never proven by a complete run.
+  - **B: the diff check plus one full run at the end (chosen).** Advantage: AC5 proven on the final commit; environment drift caught. Disadvantage: one 24-minute run; a failure may come from the environment.
+  - **C: split or speed up `npm test` now.** Advantage: a faster suite. Disadvantage: changes the runner, the guarded scripts and timing-sensitive tests; against constraint 1. Rejected.
+- **Tradeoff:** one 24-minute run; a failure there may come from floating image tags, not from Phase 6. The check needs the git history that contains `ca42573` (a shallow clone fails with a clear message), and it fails on the PoC branch by design.
+- **Revisit when:** a full run passes 30 minutes; the stack group passes 20 minutes; CI becomes the bottleneck; the next phase that changes runtime code.
