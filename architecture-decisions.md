@@ -3595,6 +3595,26 @@ Automated checks (architect, 2026-11-24): AC1-AC3 are checked for structure only
 - **Tradeoff:** one 24-minute run; a failure there may come from floating image tags, not from Phase 6. The check needs the git history that contains `ca42573` (a shallow clone fails with a clear message), and it fails on the PoC branch by design.
 - **Revisit when:** a full run passes 30 minutes; the stack group passes 20 minutes; CI becomes the bottleneck; the next phase that changes runtime code.
 
+## P6-D3. ADRs as a view of the decision log
+
+**Affects:** AC1; `adrs/`. **Status:** final (approved, and every field explained back and confirmed by the architect, 2026-11-24).
+
+- **Choice:** the ADRs in `adrs/0001`-`0013` are a view of this log, covering past decisions only (Phases 0-5 and the side tasks). Each ADR names its source decision ids; Context = the real context plus Why, Decision = Choice, Alternatives Considered = Considered, Consequences = Tradeoff plus Revisit when. Phase 6 verdicts live in `phase6-analysis.md` and this log, not as new ADRs.
+- **Why:** HowToWork makes this log the single source of truth; the worksheet asks for ADRs in a 4-field shape. A view keeps one record and still satisfies AC1.
+- **Considered:** ADRs as a second, independent record (each written fresh from the code); advantage: reads like a real ADR history; disadvantage: two records drift and nobody knows which one is true. Phase 6 verdicts as ADRs too; advantage: one place for every decision; disadvantage: mixes analysis of options not taken with decisions actually made and built.
+- **Tradeoff:** no second independent record: if the log and an ADR disagree, the log wins; T.1 (`phase6-plan.md`) checks that the ADRs cite ids that exist in the log and that every log decision is mapped or listed as left out.
+- **Revisit when:** the team adopts ADRs as the primary record (then the log becomes the view, or is retired).
+
+## P6-D4. The code-level diagram comes from the import matrix
+
+**Affects:** AC3 (Analysis 1, item 1.5); `phase6-analysis.md`. **Status:** final (approved, and every field explained back and confirmed by the architect, 2026-11-24).
+
+- **Choice:** the code-level diagram in `phase6-analysis.md` is generated from the import matrix in `tests/unit/layers.test.js` (layers, allowed dependencies, the composition root), so it shows exactly what the test enforces. It sits next to the cumulative deployment diagram, not inside it.
+- **Why:** a diagram drawn from the enforced rule cannot claim a boundary the code does not keep; the worksheet asks for layers, boundaries and dependencies.
+- **Considered:** reuse the cumulative diagram; advantage: no new drawing; disadvantage: it is a deployment view and does not show code boundaries. A hand-drawn class diagram; advantage: can show calls through ports; disadvantage: nothing checks it against the code, so it can lie.
+- **Tradeoff:** the diagram shows allowed imports, not runtime calls through injected ports.
+- **Revisit when:** `tests/unit/layers.test.js` changes, or a module rule (P6-D7) is added.
+
 ## P6-D5. Scaling roadmap inputs (stage unit, cost method, storage figures)
 
 **Affects:** AC2; `scaling-roadmap.md`. **Status:** final (answers S1-S3 approved, and every field explained back and confirmed by the architect, 2026-11-24). The roadmap itself is not written yet.
