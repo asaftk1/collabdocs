@@ -3594,3 +3594,67 @@ Automated checks (architect, 2026-11-24): AC1-AC3 are checked for structure only
   - **C: split or speed up `npm test` now.** Advantage: a faster suite. Disadvantage: changes the runner, the guarded scripts and timing-sensitive tests; against constraint 1. Rejected.
 - **Tradeoff:** one 24-minute run; a failure there may come from floating image tags, not from Phase 6. The check needs the git history that contains `ca42573` (a shallow clone fails with a clear message), and it fails on the PoC branch by design.
 - **Revisit when:** a full run passes 30 minutes; the stack group passes 20 minutes; CI becomes the bottleneck; the next phase that changes runtime code.
+
+## P6-D5. Scaling roadmap inputs (stage unit, cost method, storage figures)
+
+**Affects:** AC2; `scaling-roadmap.md`. **Status:** final (answers S1-S3 approved, and every field explained back and confirmed by the architect, 2026-11-24). The roadmap itself is not written yet.
+
+- **Choice:**
+  - **S1, stage unit: concurrent users.** Stages MVP 1,000 (P1 sizing), 10K (NFR4 10x), 100K (year-1 target), 1M (extrapolated; an assumption). Registered users, writes/s, ingress and sockets follow from the P1 and Phase 2 sizing tables in this log.
+  - **S2, cost method C (hybrid):** a dollar figure only where a source exists (WorkOS pricing as recorded in Phase 2; one page of AWS EC2 on-demand pricing, one instance type, fetched with URL and date); every other cost is expressed in units of that one instance price, and nothing else is priced. Every cost figure states its source or is marked as an assumption.
+  - **S3, history storage:** the 4a storage math in P4-D4 is the sourced upper bound (about 0.2 TB/year at MVP with the time rule, 0.4 TB/year with the change-of-saver rule; 2 and 4 TB/year at 10x). A second figure is shown next to it and marked as an assumption: 8 active hours a day instead of 24 (about 70 GB/year at MVP with the time rule). The roadmap must not contradict the log.
+  - **10K break point:** the DB pool (2 replicas x 20 = 40 connections) against Little's law, 4,000 writes/s x 10.6 ms is about 42 writes in flight. The 10.6 ms was measured at 400 writes/s; at 4,000 the service time is likely longer, so the pool limit is reached earlier than this estimate.
+- **Why:** AC2 asks for concrete break points and rough cost per stage; using the log's own units and figures keeps the roadmap consistent with the decisions it extends, and the hybrid method avoids invented prices.
+- **Considered:**
+  - S1 registered users as the stage unit. Advantage: matches marketing figures. Disadvantage: every number shifts down 10x and no longer matches the P1 sizing.
+  - S2 A, list prices for everything. Advantage: one currency throughout. Disadvantage: many prices to fetch and keep current, and false precision for stages that are far from measured.
+  - S2 B, relative units only. Advantage: no outdated prices. Disadvantage: AC2's "rough cost" stays abstract; the WorkOS cliff at 1M MAU is invisible.
+  - S3 only the 8-hour estimate. Advantage: a more realistic number. Disadvantage: contradicts the sourced 4a figure in the log.
+- **Tradeoff:** the roadmap numbers are estimates, not measurements: everything comes from the Phase 1 sizing assumptions; the 1M stage and every cost in units are order-of-magnitude only; the fetched price ages; the history figure is an upper bound (24-hour typing, no retention policy), and the 8-hour figure is only an assumption.
+- **Revisit when:** real traffic or load measurements replace the P1 assumptions; a retention policy for revisions is decided; a real hosting provider is chosen (its prices replace the reference page).
+
+## P6-D6. Verdicts: CQRS, Event Sourcing, microservices (analyses 5.2-5.4 and 5.6 of the worksheet)
+
+**Affects:** AC3; ADR 0011 ("Revisit when: events must be kept or replayed"), ADR 0003, ADR 0005, ADR 0012; P5-D4. **Status:** final (approved, and every field explained back and confirmed by the architect, 2026-11-24). Method: three independent perspectives (A operations and cost, B domain and DDD, C interviewer), compared in a vote table in `phase6-analysis.md`.
+
+- **Choice:**
+  - **CQRS: not now; later, for the list and search side only.** The document body, the version, join, access and `/api/auth/me` stay strongly consistent on the write model. First step when triggered: a projection updated in the same transaction, before any asynchronous read model.
+  - **Event Sourcing: do not adopt.** Snapshots (ADR 0010) and ids-only events (ADR 0011) stay.
+  - **Microservices: at most three services** (documents including revisions, real-time, identity), extracted in the order **real-time first, identity last**; documents and revisions are never split. Prerequisites before the first extraction: an outbox in the save transaction, event ids, a broker, and request tracing across services. Cross-service flow example: remove collaborator -> outbox row -> broker -> idempotent real-time consumer disconnects the user; the access sweep stays as the backstop.
+- **Why:**
+  - CQRS: reads and writes are the same small rows today (20 KB documents, write p95 9-11 ms measured); the only read that grows with users is the document list. Read p95 < 200 ms is asserted only at 100 writes/s; the 400 writes/s run is report-only (`tests/load/load.test.js`), so that report is the first place the trigger would show.
+  - Event Sourcing: live `edit` deltas are unordered and not authoritative (ADR 0006, last write wins with 409), so they cannot be the event stream; storing every save as an event is about 346 GB/day at the MVP average of 200 saves/s x 20 KB (assumption: full-text events, MVP load from the Phase 1 sizing). A CRDT or OT move would bring its own operation log, which is the point to reopen.
+  - Microservices: one team of one, one host, one database; the benefit (independent deploy and scale) has no user yet. Microservices mainly solve team contention; load is solved first inside the monolith (more replicas, a bigger Redis). Real-time is first because it loads no data, its effects are already best-effort (ADR 0011), and it already has a separate scaling profile (4,000 msg/s of deltas at MVP vs 400 writes/s), no database writes in the relay, and Redis as its only shared dependency. Identity is last because every request depends on it.
+  - Conway: one stream-aligned team per service plus a platform team and a client/UX team; with one developer the law argues for one deployable.
+- **Considered:**
+  - CQRS on all reads now. Advantage: one pattern everywhere. Disadvantage: stale reads of the body and version break the 409 model (R1-R9) and access checks.
+  - Event Sourcing for revisions only. Advantage: an exact history. Disadvantage: the 10-minute snapshot rule already answers the history FRs; replay and schema versioning cost with no reader.
+  - Five or more services (a separate revisions or sharing service). Advantage: smaller units. Disadvantage: the save and its revision are one transaction today (P4-D5 5a); splitting them needs a saga for every save.
+  - Identity first. Advantage: the cleanest boundary (AuthService). Disadvantage: every request then crosses the network; the most risk for the least gain.
+- **Tradeoff:** later, CQRS means accepting a list that lags the write (never the body, version, join or access/me: a stale access read is a security bug); no keystroke-level audit or replay, and history is the nearest snapshot ("3 pm last Tuesday" is not the exact state); no independent deploys per team; no read scaling beyond Postgres until triggered; one deploy unit, so one bad deploy takes down documents, live editing and sign-in together; one shared database stays the single point of failure.
+- **Revisit when:**
+  - CQRS: read p95 near 200 ms in the 400 writes/s load report; Postgres CPU dominated by list or search reads; or the first durable consumer (search index) appears (ADR 0011 trigger).
+  - Event Sourcing: the 409 metric forces a move to CRDT or OT (an operation log comes with it); or a contract or audit requirement needs save-exact history.
+  - Microservices, **primary trigger: team and deploy contention**, for example more than one team blocked on the same deploy, or deploys queueing behind the full test run (assumption: at the measured 1,409 s full run, about 2.5 full runs per hour on one machine is the ceiling). **Secondary trigger: load**, real-time traffic needing a different number of instances than the API (assumption: around 10,000 concurrent users, from perspective C, not measured).
+
+## P6-D7. Modular monolith, and the pick-one / pick-never close (analysis 5.5 of the worksheet)
+
+**Affects:** AC3, AC4; ADR 0008 (layers), P5-D5. **Status:** final (approved, and every field explained back and confirmed by the architect, 2026-11-24).
+
+- **Choice:**
+  - **Modular monolith: yes, as the step before any service extraction**, with three modules: **documents** (documents, sharing, revisions), **live** (real-time join, relay, sweep), **identity** (AuthService, sessions). Enforcement, when built: a cross-module import rule in `tests/unit/layers.test.js` (modules talk only through the application API and events). Not built in Phase 6.
+  - **Pick-never: Event Sourcing** (the P6-D6 verdict). **No PoC branch;** AC4 does not apply.
+- **Why:**
+  - The three modules follow the three microservice candidates of P6-D6, so the module rule is the cheap rehearsal of the service boundaries; the layer rule already proves this kind of check works (P5-D5, 54 edges).
+  - History stays inside documents because the save and its revision are one transaction (P4-D5 5a).
+  - Pick-never is the honest close: the analysis shows Event Sourcing does not fit the conflict model, and a PoC would cost time with no decision behind it.
+- **Considered:**
+  - Two modules (documents, live; identity stays shared). Advantage: fewer rules. Disadvantage: identity's boundary, already clean as AuthService, is not enforced.
+  - Four modules (revisions separate). Advantage: finer ownership. Disadvantage: breaks the one-transaction save.
+  - Pick-one: the modular monolith as a PoC (a `live` module on a branch). Advantage: a working artifact for AC4. Disadvantage: code on a branch with no merge, and the rule can be proven without it.
+- **Tradeoff:** no separate history module, because the save and its revision row are one atomic statement (P4-D5 5a); the module boundaries exist only on paper until someone builds the rule; no PoC, so the analysis has no measured result to compare against.
+- **Revisit when:** a module boundary that the layers test cannot keep (split further or merge); a second developer or team joins; the microservices trigger of P6-D6 fires (build the module rule first); or a change touches two modules in one commit often enough to blur the line.
+
+## Known gaps found in Phase 6
+
+- **U15 reads the access rule directly.** `src/application/realtime.js` (U15 `checkLiveAccess`) calls `AccessLevel.allows`, while the comment in `src/domain/access-level.js` says `Document.can()` is the only reader. The rule has a third reader that the comment does not mention. Recorded only; no code change in Phase 6 (architect, 2026-11-24). Fix when runtime code next changes: route U15 through `Document.can()` or correct the comment.
