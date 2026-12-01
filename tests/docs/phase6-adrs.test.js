@@ -25,7 +25,7 @@ const neverBuilt = {
 
 const adrFiles = fs.readdirSync(adrDir).filter((f) => f !== 'README.md').sort();
 const adrs = adrFiles.map((f) => ({ file: f, text: fs.readFileSync(path.join(adrDir, f), 'utf8') }));
-const log = fs.readFileSync(path.join(root, 'architecture-decisions.md'), 'utf8');
+const log = fs.readFileSync(path.join(root, 'docs', 'architecture-decisions.md'), 'utf8');
 const logIds = [...log.matchAll(new RegExp('^#{2,3} (' + idPattern + ')\\.', 'gm'))].map((m) => m[1]);
 
 function sourceIds(adr) {

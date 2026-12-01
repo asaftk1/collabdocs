@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const HOURS_PER_YEAR = 8760;
-const docPath = path.join(__dirname, '..', '..', 'architecture-decisions.md');
+const docPath = path.join(__dirname, '..', '..', 'docs', 'architecture-decisions.md');
 
 function section(markdown, heading) {
   const start = markdown.indexOf('\n## ' + heading);

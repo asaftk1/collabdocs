@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const file = path.join(__dirname, '..', '..', 'scaling-roadmap.md');
+const file = path.join(__dirname, '..', '..', 'docs', 'scaling-roadmap.md');
 const read = () => fs.readFileSync(file, 'utf8');
 // A source: a URL, a log id (P2-E1, D2, Item 7), an ADR number, or the word "assumption".
 const source = /https?:\/\/|assumption|(?<![\w-])(P\d-[A-Z]*\d+[a-z]?|D\d+b?|Item \d+|ADR \d{4})(?![\w-])/i;

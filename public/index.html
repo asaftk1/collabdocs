@@ -8,13 +8,26 @@
 </head>
 <body>
   <main class="page">
-  <h1>CollabDocs</h1>
-  <p id="account" class="account"><span id="who"></span> <button type="button" id="logout">Log out</button></p>
-  <form id="createForm" class="form-row">
-    <input id="title" placeholder="New document title" aria-label="New document title" required>
-    <button type="submit">Create</button>
-  </form>
-  <h2>Documents</h2>
+  <header class="appbar">
+    <h1>CollabDocs</h1>
+    <p id="account" class="account"><span id="who"></span> <button type="button" id="logout">Log out</button></p>
+  </header>
+  <div class="section-head">
+    <h2>Documents</h2>
+    <button type="button" id="newDoc" class="button-primary">New document</button>
+  </div>
+  <dialog id="newDocDialog" aria-labelledby="newDocHeading">
+    <form id="createForm">
+      <h2 id="newDocHeading">New document</h2>
+      <label class="field">Title
+        <input id="title" aria-label="New document title" required>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="cancelNew">Cancel</button>
+        <button type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
   <ul id="docList" class="list"></ul>
   </main>
 
@@ -53,6 +66,15 @@
         docList.appendChild(li);
       }
     }
+
+    // The title is asked for in a native dialog (modal, Esc closes it, focus returns to the button).
+    const newDocDialog = document.getElementById('newDocDialog');
+    document.getElementById('newDoc').addEventListener('click', () => {
+      document.getElementById('title').value = '';
+      newDocDialog.showModal();
+      document.getElementById('title').focus();
+    });
+    document.getElementById('cancelNew').addEventListener('click', () => newDocDialog.close());
 
     document.getElementById('createForm').addEventListener('submit', async (e) => {
       e.preventDefault();

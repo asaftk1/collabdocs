@@ -9,6 +9,10 @@ Decisions behind this document: architecture-decisions.md, section "UI look and 
 2. **Visual changes never change behaviour.** Ids, banner class names (`banner <kind>`), button texts and
    messages are contracts that tests read; a page script changes only by an approved decision.
 3. No build step, no CDN, no web font, no runtime external resource.
+   **Exception (P2-F1 b, approved 2026-12-01):** one pre-built, committed bundle under `public/vendor/`
+   (the Yjs + CodeMirror 6 editor), produced by a documented one-off script, loaded as a same-origin file.
+   There is still no build step in the app or in `npm test`. A checksum test fails if the committed file
+   changes, and its size is measured when it is built.
 4. WCAG 2.1 AA is a release condition, not a nice-to-have (section 5).
 
 ## 2. Tokens

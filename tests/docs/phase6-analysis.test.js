@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..', '..');
-const file = path.join(root, 'phase6-analysis.md');
+const file = path.join(root, 'docs', 'phase6-analysis.md');
 const read = () => fs.readFileSync(file, 'utf8');
 // The approved checklist: items per analysis (phase6-plan.md section 5).
 const checklist = { 1: 5, 2: 9, 3: 10, 4: 8, 5: 4 };

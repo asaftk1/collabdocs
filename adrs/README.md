@@ -44,5 +44,7 @@ Decisions of Phases 0-5 and the side tasks that no ADR carries, each with the re
 | P3-S3 (paired edit-path measurement), P3-S4 | Implementation evidence; the paired-run method is cited in ADR 0013 |
 | UI-D1, UI-D2, UI-D3, UI-D4 | Styling with no architectural consequence; recorded in `design-standards.md` |
 | DEL-1 Delete button placement | UI placement; the server rule (owner-only delete) is in ADR 0009 |
+| P2-F1 Yjs CRDT for concurrent editing (sub-phase 2f) | In progress: its ADR is written in 2f-6, together with the note that ADR 0006 (P2-D3b) is superseded |
+| P2-F2 test-freeze exception for 2f | A test-process decision, not architecture; recorded in the log |
 
 Partial inclusions (the decision is cited, only part of it is carried): P2-S5 (only the login rate limit, ADR 0004), P2-S7, P2-S8, P3-S1 (only the parts named in ADRs 0005 and 0007). These count as cited.
