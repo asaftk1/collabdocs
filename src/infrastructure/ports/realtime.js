@@ -26,6 +26,12 @@
  *   answer is sent unchanged as the ack. A join without an ack function is ignored (no handler call).
  * @property {(connection: Connection, msg: any) => ({ docId: string, base: string, from: number, to: number, text: string } | null)} onEdit
  *   Synchronous and storage-free. A non-null result is relayed to everyone in the document except the sender.
+ *   Kept as an alias until the 2f-5 client sends `update` instead (P2-F1).
+ * @property {(connection: Connection, msg: any) => Promise<{ ok: true, update: Uint8Array, stateVector: Uint8Array, generation: number, frozen: string|null } | { error: 'not_found'|'busy'|'unavailable' }>} onSync
+ *   2f-4. The `sync` event { docId, sv }: only from a connection that joined the document. The gateway acks the answer unchanged.
+ * @property {(connection: Connection, msg: any) => Promise<{ ok: true, relay: { docId: string, update: Uint8Array } } | { error: 'forbidden'|'frozen'|'too_large'|'malformed'|'not_found'|'busy' }>} onUpdate
+ *   2f-4. The `update` event { docId, update }. On ok the gateway relays `update` to everyone else in the document and acks { ok: true };
+ *   otherwise it acks { error }.
  */
 
 /**
@@ -33,6 +39,14 @@
  * @property {(httpServer: Object, handlers: RealtimeHandlers) => void} attach
  * @property {(docId: string, event: string, payload: Object) => void} broadcastToDoc
  *   To everyone who joined the document, the sender included (used for "saved"); never awaited.
+ * @property {(docId: string, event: string, payload: Object) => void} broadcastUpdateToDoc
+ *   2f-4. The same reach for binary Yjs payloads (the replace of a PUT or a restore): every replica, the sender included.
+ *   A separate method so the JSON broadcasts of Phase 2-5 (and their tests) are not mixed with it.
+ * @property {(docId: string, event: string, payload: Object) => void} broadcastLocalToDoc
+ *   2f-4 (D1). To this replica's sockets in the document only: the persist tick's diff and `reset`; the other replica sends its own.
+ * @property {(docId: string) => Promise<number|null>} clusterMemberCount
+ *   2f-4 (P2-F3, O1). Sockets in the document's room on every replica, through the Redis adapter (1 s timeout). null means unknown (Redis
+ *   configured but not ready, a timeout or an error): the caller skips what needs the count. Without a fan-out it counts this process.
  * @property {(tokenHash: string) => void} disconnectSession   On every replica (through the fan-out).
  * @property {(docId: string, userId?: string) => void} disconnectFromDoc
  *   Phase 4 (P4-D7c 7c-6): closes one user's sockets on the document, or everyone's without userId, on every

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { createMemoryStorage, createFakeClock } = require('../fakes/memory-storage');
 const { createMemoryRealtime } = require('../fakes/memory-realtime');
 const { createDispatcher } = require('../../src/application/dispatcher');
+const { createYjsEngine } = require('../../src/infrastructure/adapters/yjs');
 
 function setup() {
   const clock = createFakeClock();
@@ -20,7 +21,7 @@ function setup() {
     dispatched.push(...events);
     real(events, context);
   };
-  const deps = { documents: storage.documents, revisions: storage.revisions, users: storage.users, sessions: storage.sessions, realtime, now: () => new Date(clock.now()), dispatch };
+  const deps = { documents: storage.documents, revisions: storage.revisions, users: storage.users, sessions: storage.sessions, realtime, collab: createYjsEngine(), now: () => new Date(clock.now()), dispatch };
   let n = 0;
   async function user() {
     n++;

@@ -11,6 +11,9 @@ function createMemoryRealtime() {
   const disconnectedSessions = []; // token hashes
   const disconnectedIds = [];
   const disconnectedFromDoc = []; // { docId, userId }
+  const updates = []; // 2f-4: binary broadcasts of broadcastUpdateToDoc { docId, event, payload }
+  const localBroadcasts = []; // 2f-4: broadcastLocalToDoc { docId, event, payload }
+  let memberCount = 0; // 2f-4: what clusterMemberCount answers (a number, or null for unknown); tests set it
 
   function view(client) {
     return {
@@ -25,6 +28,14 @@ function createMemoryRealtime() {
     for (const client of clients.values()) {
       if (client !== except && client.docs.has(docId)) {
         client.received.push({ event, payload });
+      }
+    }
+  }
+
+  function deliverBinary(docId, event, payload, except) {
+    for (const client of clients.values()) {
+      if (client !== except && client.docs.has(docId)) {
+        client.receivedUpdates.push({ event, payload });
       }
     }
   }
@@ -53,6 +64,7 @@ function createMemoryRealtime() {
         docs: new Set(),
         rights: new Map(), // docId -> canEdit, stored at join (Phase 4)
         received: [],
+        receivedUpdates: [], // 2f-4: events that carry Yjs bytes (update, reset)
         connected: true,
         // join without an ack function is ignored (no handler call), as in the Socket.IO adapter.
         async join(msg, { ack = true } = {}) {
@@ -69,6 +81,18 @@ function createMemoryRealtime() {
           client.rights.set(docId, answer.canEdit === true);
           return { ok: true }; // the ack is exactly { ok: true }, as in the Socket.IO adapter
         },
+        // 2f-4: Yjs sync and update, as the Socket.IO adapter does them.
+        async sync(msg) {
+          return handlers.onSync(view(client), msg);
+        },
+        async update(msg) {
+          const answer = await handlers.onUpdate(view(client), msg);
+          if (answer.ok) {
+            deliverBinary(answer.relay.docId, 'update', answer.relay, client);
+            return { ok: true };
+          }
+          return answer;
+        },
         edit(msg) {
           const relay = handlers.onEdit(view(client), msg);
           if (relay) {
@@ -84,6 +108,25 @@ function createMemoryRealtime() {
     broadcastToDoc(docId, event, payload) {
       broadcasts.push({ docId, event, payload });
       deliver(docId, event, payload, null);
+    },
+
+    // Binary messages go to `receivedUpdates` of each client, not to `received` (the JSON events of Phase 2-5 keep their meaning).
+    broadcastUpdateToDoc(docId, event, payload) {
+      updates.push({ docId, event, payload });
+      deliverBinary(docId, event, payload, null);
+    },
+
+    broadcastLocalToDoc(docId, event, payload) {
+      localBroadcasts.push({ docId, event, payload });
+      deliverBinary(docId, event, payload, null);
+    },
+
+    async clusterMemberCount() {
+      return memberCount;
+    },
+
+    setMemberCount(n) {
+      memberCount = n;
     },
 
     disconnectSession(tokenHash) {
@@ -135,6 +178,8 @@ function createMemoryRealtime() {
 
     // Test inspection.
     broadcasts,
+    updates,
+    localBroadcasts,
     disconnectedSessions,
     disconnectedIds,
     disconnectedFromDoc

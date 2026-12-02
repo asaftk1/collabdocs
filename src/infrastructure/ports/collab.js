@@ -34,8 +34,8 @@
  *   the server lacks). An unreadable state vector counts as empty.
  * @property {(docId: string, update: Bytes) => { ok: true, relay: Bytes } | { ok: false, reason: 'too_large'|'malformed' }} apply
  * @property {(docId: string) => { ydoc: Bytes, content: string, textBytes: number }} snapshot   For a persist.
- * @property {(docId: string, stored: Bytes) => { ydoc: Bytes, content: string }} mergeStored
- *   Merges the stored state into the in-memory one; commutative, so a lost compare-and-set is retried by merging
+ * @property {(docId: string, stored: Bytes) => { ydoc: Bytes, content: string, diff: Bytes }} mergeStored
+ *   Merges the stored state into the in-memory one; `diff` is what the merge added, for the local clients (2f-4, D1); commutative, so a lost compare-and-set is retried by merging
  *   again. Throws when `stored` cannot be read (the caller logs and counts it).
  * @property {(docId: string, text: string) => Bytes} replaceText
  *   One transaction (delete all, insert): used by PUT and by restore; returns the update to relay.

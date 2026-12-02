@@ -1,10 +1,13 @@
 // Real-time handlers (P3-D2, 2A-R): the rules of the real-time channel, with no library import. The gateway
 // (src/infrastructure/adapters/socketio.js) calls them and sends their answers unchanged (P2-D3, P2-D3b, P2-D3c, C9).
-// The server only relays edits; it never applies them. Persistence stays the REST PUT (version/409).
+// Since 2f-4 (P2-F1) the server also holds the merged Yjs document of each open document: `sync` and `update` go to the
+// use cases U16-U17, the persist loop (collab-loop.js) calls U18, and PUT stays the REST write (version/409). The old `edit`
+// relay (onEdit) stays as an alias until the 2f-5 client sends `update`.
 const { storageCause } = require('../../infrastructure/errors');
 const { readToken, sha256 } = require('../http/middleware/session');
 const { uuidPattern } = require('../ids');
 const { DomainError } = require('../../domain/errors');
+const { createCollabLoop } = require('./collab-loop');
 
 const hashPattern = /^[0-9a-f]{64}$/;
 
@@ -21,7 +24,14 @@ function sameOrigin(origin, host) {
 // sessions: the SessionRepository (src/infrastructure/ports/storage.js), for the handshake and the session
 // sweep, which make no domain decision (P5-D5 amendment D1a, as requireUser on HTTP); application: the use
 // cases (src/application/index.js): joinDocument (U14) and checkLiveAccess (U15); log: src/infrastructure/log.js.
-function createRealtimeHandlers({ sessions, application, log }) {
+// 2f-4 (P2-F1): `realtime` (the RealtimeGateway), `metrics` and `collabConfig`/`timers` (tests) belong to the Yjs
+// path: sync, update and the persist loop. They are optional so the handshake, join and sweep need none of them.
+function createRealtimeHandlers({ sessions, application, log, realtime = null, metrics, collabConfig, timers }) {
+  const collab = createCollabLoop({ application, log, metrics, config: collabConfig, timers });
+  if (realtime) collab.attach(realtime);
+  const bytesOf = (v) => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : null);
+  const count = (name, arg) => (metrics && metrics[name] ? metrics[name](arg) : undefined);
+
   // Handshake, in the REST status order (P2-D2b): bad Origin, no or malformed cookie -> "unauthorized"
   // without the database; lookup fails -> "unavailable"; no valid session -> "unauthorized".
   async function authenticate(request) {
@@ -127,7 +137,54 @@ function createRealtimeHandlers({ sessions, application, log }) {
     }
   }
 
-  return { authenticate, onJoin, onEdit, sweep };
+  // sync { docId, sv } -> { ok: true, update, stateVector, generation, frozen } | { error }. Only from a connection that
+  // joined the document. A replica at its open-document cap first releases its least recently used clean document.
+  async function onSync(connection, msg) {
+    const sv = msg && bytesOf(msg.sv);
+    if (!msg || typeof msg.docId !== 'string' || !uuidPattern.test(msg.docId) || !sv || !connection.inDoc(msg.docId)) {
+      return { error: 'not_found' };
+    }
+    const docId = msg.docId.toLowerCase();
+    try {
+      let r = await application.syncDocument({ docId, stateVector: sv });
+      if (!r.ok && r.reason === 'busy' && (await collab.evictOne())) {
+        r = await application.syncDocument({ docId, stateVector: sv });
+      }
+      if (!r.ok) {
+        if (r.reason === 'busy') count('collabRejected', 'busy');
+        return { error: r.reason };
+      }
+      collab.track(docId);
+      return { ok: true, update: r.update, stateVector: r.stateVector, generation: r.generation, frozen: r.frozen };
+    } catch (err) {
+      log.error('storage error', storageCause(err), 'storage');
+      return { error: 'unavailable' };
+    }
+  }
+
+  // update { docId, update } -> { ok: true, relay: { docId, update } } | { error }. The right is the one stored at join; no storage access.
+  async function onUpdate(connection, msg) {
+    const update = msg && bytesOf(msg.update);
+    if (!msg || typeof msg.docId !== 'string' || !uuidPattern.test(msg.docId) || !update || !connection.inDoc(msg.docId)) {
+      count('collabUpdate', 'not_found');
+      return { error: 'not_found' };
+    }
+    const docId = msg.docId.toLowerCase();
+    if (collab.isReleasing(docId)) {
+      return { error: 'not_found' }; // the document is being released: the client syncs again and loses nothing
+    }
+    if (collab.dirtyBytes() >= collab.dirtyBytesCap) {
+      count('collabRejected', 'cap');
+      return { error: 'busy' };
+    }
+    const r = await application.applyUpdate({ docId, update, canEdit: connection.canEdit(docId) });
+    count('collabUpdate', r.ok ? 'ok' : r.reason);
+    if (!r.ok) return { error: r.reason };
+    collab.touch(docId, connection.userId, update.length);
+    return { ok: true, relay: { docId, update: r.relay } };
+  }
+
+  return { authenticate, onJoin, onEdit, onSync, onUpdate, sweep, collab, flushCollab: () => collab.flushAll() };
 }
 
 module.exports = { createRealtimeHandlers };

@@ -9,6 +9,8 @@ const { Revision, MAX_VERSION } = require('./revision');
 const events = require('./events');
 
 const MAX_COLLABORATORS = 50; // P4-D3
+// 2f-4: the largest text a live (collaborative) document may persist, in UTF-8 bytes; the same 100 KB as the PUT body limit.
+const MAX_CONTENT_BYTES = 102400;
 // P4-D4 4a option 2b: fixed constants, not configuration.
 const CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
 const SAVER_CHANGE_FLOOR_MS = 60 * 1000;
@@ -170,6 +172,43 @@ class Document {
     const revisions = [];
     if (this.#checkpointDue(userId, now)) {
       // P4-D4 4a: the revision holds the text this save replaces, saved by whoever saved that text.
+      revisions.push(new Revision({
+        docId: s.id,
+        number: (s.lastRevisionNumber || 0) + 1,
+        content: s.content,
+        savedBy: s.lastSavedBy,
+        kind: 'checkpoint',
+        restoredFrom: null,
+        docVersion: s.version,
+        createdAt: now
+      }));
+    }
+    this.#apply(userId, content, now, revisions);
+    this.#events.push(events.documentSaved(s.id, userId, now, {
+      version: s.version,
+      revisionNumber: revisions.length ? revisions[0].number : null
+    }));
+    return revisions;
+  }
+
+  // 2f-4 (P2-F1 U18): the persist of a live document. No rights check, because the right was checked when each update
+  // arrived (PL-3) and by the sweep, so only U18 calls this; no version argument, because the live state is merged and
+  // written by compare-and-set in storage. Every other invariant holds: arguments, the version limit, the size limit,
+  // and the revision rules of save().
+  persistLive(userId, content, now) {
+    arg(typeof content === 'string', 'content');
+    arg(isId(userId), 'userId');
+    arg(isTime(now), 'now');
+    if (this.#s.version === MAX_VERSION) {
+      throw new DomainError('limit_reached', 'Storage unavailable');
+    }
+    if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) {
+      // limit_reached with a reason: a new code would need an HTTP error-table entry (error-table.test.js), and this path has no HTTP answer.
+      throw new DomainError('limit_reached', 'The text is over ' + MAX_CONTENT_BYTES + ' bytes', { reason: 'content_too_large' });
+    }
+    const s = this.#s;
+    const revisions = [];
+    if (this.#checkpointDue(userId, now)) {
       revisions.push(new Revision({
         docId: s.id,
         number: (s.lastRevisionNumber || 0) + 1,
@@ -352,4 +391,4 @@ class Document {
   }
 }
 
-module.exports = { Document, MAX_COLLABORATORS, CHECKPOINT_INTERVAL_MS, SAVER_CHANGE_FLOOR_MS };
+module.exports = { Document, MAX_COLLABORATORS, MAX_CONTENT_BYTES, CHECKPOINT_INTERVAL_MS, SAVER_CHANGE_FLOOR_MS };

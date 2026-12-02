@@ -11,6 +11,7 @@ const { createMemoryRealtime } = require('./memory-realtime');
 const { createMemoryIdentity } = require('./memory-identity');
 const { createRealtimeHandlers } = require('../../src/web/realtime/handlers');
 const { createApplication } = require('../../src/application');
+const { createYjsEngine } = require('../../src/infrastructure/adapters/yjs');
 const { createAuthService } = require('../../src/infrastructure/auth-service');
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -49,6 +50,7 @@ async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
     users: storage.users,
     sessions: storage.sessions,
     realtime,
+    collab: createYjsEngine(),
     now: () => new Date(clock.now()),
     log
   });
@@ -71,7 +73,7 @@ async function startApp({ identityWaitMs, identityRealWaitMs } = {}) {
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
-  const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log });
+  const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log, realtime });
   realtime.attach(server, realtimeHandlers);
   const base = 'http://127.0.0.1:' + server.address().port;
 

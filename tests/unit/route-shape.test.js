@@ -123,12 +123,12 @@ test('AC1: each auth route makes exactly one AuthService call (login, callback, 
   }
 });
 
-test('createApplication exposes the use cases and the dispatcher only (13 HTTP, 2 real-time since 5d)', () => {
+test('createApplication exposes the use cases and the dispatcher only (13 HTTP, 2 real-time since 5d, 4 collaborative since 2f-4)', () => {
   const storage = createMemoryStorage();
   const app = createApplication({
     documents: storage.documents, revisions: storage.revisions, users: storage.users, sessions: storage.sessions,
     realtime: createMemoryRealtime(), now: () => new Date(), log: createLog({ instance: 'unit', write: () => {} })
   });
-  assert.deepEqual(Object.keys(app).sort(), [...useCases, 'joinDocument', 'checkLiveAccess', 'dispatch'].sort());
+  assert.deepEqual(Object.keys(app).sort(), [...useCases, 'joinDocument', 'checkLiveAccess', 'syncDocument', 'applyUpdate', 'persistDocument', 'releaseDocument', 'dispatch'].sort());
   for (const fn of Object.values(app)) assert.equal(typeof fn, 'function');
 });

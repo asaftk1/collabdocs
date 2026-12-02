@@ -11,7 +11,10 @@ x-app: &app
   # A real init process as PID 1: forwards signals, reaps children, and lets a crashed node
   # process end the container with a non-zero exit code, which the restart policy then handles.
   init: true
+  # Provisional until the 2f-4 load test (P2-F3, plan 5c): ceiling per replica, not a reservation; assumes a ~16 GB host.
+  mem_limit: 2560m
   environment: &app-env
+    NODE_OPTIONS: --max-old-space-size=2048
     PORT: "3000"
     DATABASE_URL: postgres://${POSTGRES_USER:-collabdocs}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-collabdocs}
     REDIS_URL: redis://redis:6379

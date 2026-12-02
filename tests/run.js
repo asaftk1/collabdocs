@@ -81,8 +81,8 @@ async function main() {
       API_BASE: baseUrl,
       API_URLS: baseUrl + '/_replica/app1,' + baseUrl + '/_replica/app2'
     });
-    // The load test brings up and removes its own isolated stack (project collabdocs-load, port 3195).
-    const loadCode = await group('load', ['tests/load/load.test.js'], {});
+    // Each load test brings up and removes its own isolated stack (collabdocs-load port 3195, collabdocs-load-collab port 3196); one at a time.
+    const loadCode = await group('load', ['--test-concurrency=1', 'tests/load/*.test.js'], {});
     const stackCode = await group('stack', ['--test-concurrency=1', 'tests/stack/*.test.js'], {});
     code = docsCode || apiCode || loadCode || stackCode;
   } finally {

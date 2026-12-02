@@ -56,7 +56,7 @@ test.after(async () => {
   await compose(['start', 'db', 'app1', 'app2']).catch(() => {});
 });
 
-test('promtool: the alert rules pass their unit tests (fires at 1.1%, not at 0.9%; for 1 m; ReplicaDown; fan-out)', async () => {
+test('promtool: the alert rules pass their unit tests (fires at 1.1%, not at 0.9%; for 1 m; ReplicaDown; fan-out; collab persist)', async () => {
   const dir = path.join(projectDir, 'monitoring');
   const { stdout } = await run('docker', ['run', '--rm', '-v', dir + ':/w:ro', '-w', '/w', '--entrypoint', 'promtool', 'prom/prometheus:v3.1.0', 'test', 'rules', 'rules.test.yml']);
   assert.match(stdout, /SUCCESS/);
@@ -79,7 +79,7 @@ test('/metrics/prometheus: internal only, C10 metrics with route templates; both
   assert.ok(!text.includes(doc.id), 'no document id in any label');
   // The deployed config (with its rule file at the container path) is valid.
   const { stdout: checked } = await compose(['exec', '-T', 'prometheus', 'promtool', 'check', 'config', '/etc/prometheus/prometheus.yml']);
-  assert.match(checked, /SUCCESS: 3 rules found/);
+  assert.match(checked, /SUCCESS: 4 rules found/);
   const targets = await poll(async () => {
     const up1 = await promQuery('up{job="app"} == 1');
     return up1.length === 2 ? up1 : null;

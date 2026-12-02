@@ -5,7 +5,9 @@
 const { Revision } = require('../domain/revision');
 const { revisionNotFound } = require('./errors');
 const { toDocument, toRevisionSummary, toRevisionDetail } = require('./mappers');
-const { loadDocument, afterLostWrite, staleToConflict, plainRows } = require('./documents');
+const { Document } = require('../domain/document');
+const { loadState, loadDocument, afterLostWrite, staleToConflict, plainRows } = require('./documents');
+const { collabSteps } = require('./collab');
 
 /** U11 ListRevisions. Input { userId, docId }. Output [{ number, kind, restoredFrom, docVersion, createdAt, byMe }]. */
 const listRevisions = ({ documents, revisions }) => async ({ userId, docId }) => {
@@ -25,26 +27,37 @@ const getRevision = ({ documents, revisions }) => async ({ userId, docId, number
   return toRevisionDetail(r, userId);
 };
 
-/** U13 RestoreRevision. Input { userId, docId, number, version }. Output the document DTO; conflict without `shared` (not counted, M1). */
-const restoreRevision = ({ documents, revisions, now, dispatch }) => async ({ userId, docId, number, version }) => {
-  const doc = await loadDocument(documents, docId);
-  doc.assertCan(userId, 'restore');
-  const row = await revisions.get(doc.id, number);
+/**
+ * U13 RestoreRevision. Input { userId, docId, number, version }. Output the document DTO; conflict without `shared` (not counted, M1).
+ * 2f-4 (P2-F1 D2, AC-F8): the restore is a transaction on the live document after a flush; `before_restore` holds the live text.
+ */
+const restoreRevision = (d) => async ({ userId, docId, number, version }) => {
+  const { documents, revisions, now, dispatch } = d;
+  const steps = collabSteps(d);
+  const state = await loadState(documents, docId);
+  Document.load(state).assertCan(userId, 'restore');
+  const row = await revisions.get(state.id, number);
   if (!row) {
     throw revisionNotFound();
   }
   const at = now();
-  let rows;
   try {
-    rows = doc.restore(userId, new Revision(row), version, at);
+    Document.load(state).restore(userId, new Revision(row), version, at);
   } catch (err) {
-    throw staleToConflict(err, doc, false);
+    throw staleToConflict(err, Document.load(state), false);
   }
-  const saved = await documents.saveContent({ id: doc.id, expectedVersion: version, content: doc.content, savedBy: userId, now: at, revisions: plainRows(rows) });
+  const flushed = await steps.flush(state.id);
+  if (!flushed) {
+    throw revisionNotFound();
+  }
+  const doc = Document.load(flushed.content === state.content ? state : { ...state, content: flushed.content });
+  const rows = doc.restore(userId, new Revision(row), version, at);
+  const saved = await steps.replaceAndSave({ docId: doc.id, content: doc.content, savedBy: userId, version, at, rows: plainRows(rows) });
   if (!saved) {
     return afterLostWrite(documents, doc.id, userId, 'restore', false);
   }
   dispatch(doc.pullEvents(), { saved });
+  steps.releaseIfUnwatched(doc.id);
   return toDocument(saved);
 };
 

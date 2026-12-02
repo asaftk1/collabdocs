@@ -89,9 +89,9 @@
  *   2f-4 no production caller omits ydoc; the method keeps the behaviour so a rollback stays safe.
  * @property {(s: { id: string, expectedVersion: number, expectedGeneration: number, ydoc: Buffer }) =>
  *   Promise<{ version: number, generation: number }|null>} compact
- *   2f-2 (P2-F3): replaces the ydoc with a rebuilt one and adds 1 to both generation and version, in one
- *   compare-and-set on (version, generation); content, updatedAt and lastSavedBy do not change (it is not a user
- *   edit). Used by compaction and by the open-time rebuild (a NULL ydoc, or one that no longer matches `content`).
+ *   2f-2 (P2-F3): replaces the ydoc with a rebuilt one and adds 1 to the generation, in one
+ *   compare-and-set on (version, generation); content, updatedAt, lastSavedBy and version do not change (it is not
+ *   a user edit, and the generation alone invalidates every in-flight persist or PUT; 2f-4 amendment). Used by compaction and by the open-time rebuild (a NULL ydoc, or one that no longer matches `content`).
  *   null when either value no longer matches or the document is gone. Two replicas rebuilding at once: one wins.
  * @property {(id: string, known?: { version: number, generation: number }) => Promise<
  *   { unchanged: true, version: number, generation: number } |

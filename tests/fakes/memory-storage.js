@@ -105,10 +105,7 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       if (!doc) {
         return null;
       }
-      if (doc.version + 1 > maxInteger) {
-        throw constraint('integer out of range');
-      }
-      Object.assign(doc, { ydoc: Buffer.from(ydoc), generation: doc.generation + 1, version: doc.version + 1 });
+      Object.assign(doc, { ydoc: Buffer.from(ydoc), generation: doc.generation + 1 });
       return { version: doc.version, generation: doc.generation };
     },
 

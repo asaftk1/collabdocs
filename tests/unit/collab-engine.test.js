@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const Y = require('yjs');
-const { createYjsEngine } = require('../../src/infrastructure/adapters/yjs');
+const { createYjsEngine, assertCollabEngine } = require('../../src/infrastructure/adapters/yjs');
 
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
 const openWith = (engine, id, text, generation = 0) => {
@@ -165,6 +165,8 @@ test('snapshot and mergeStored: two replicas that each saw different edits conve
   assert.equal(ma.content, 'A:base:B');
   assert.deepEqual(a.mergeStored('d', sb.ydoc).ydoc, ma.ydoc, 'merging the same state again changes nothing');
   assert.equal(a.openBytes(), ma.ydoc.length, 'a merge updates the byte count');
+  const peer = new Y.Doc(); Y.applyUpdate(peer, sa.ydoc); Y.applyUpdate(peer, ma.diff);
+  assert.equal(peer.getText('t').toString(), 'A:base:B', 'the diff brings a client that had the old state up to date');
   assert.equal(sa.textBytes, bytes(sa.content));
   assert.throws(() => a.mergeStored('d', new Uint8Array([255, 255, 255, 1])));
 });
@@ -199,4 +201,13 @@ test('openCount and openBytes follow open, snapshot, merge and close', () => {
   e.close('one');
   assert.deepEqual([e.openCount(), e.openBytes()], [1, s2.length]);
   assert.throws(() => e.snapshot('one'), /not open/);
+});
+
+test('assertCollabEngine (the startup check of server.js, D5): accepts the real engine, rejects undefined, {} and a partial engine', () => {
+  assertCollabEngine(createYjsEngine());
+  assert.throws(() => assertCollabEngine(undefined), /not wired/);
+  assert.throws(() => assertCollabEngine({}), /missing: seed, open/);
+  const partial = createYjsEngine();
+  delete partial.mergeStored;
+  assert.throws(() => assertCollabEngine(partial), /missing: mergeStored/);
 });

@@ -366,12 +366,12 @@ module.exports = function documentsContract(label, make) {
     assert.equal(await storage.documents.compact({ id, expectedVersion: 1, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'stale version');
     assert.equal(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 1, ydoc: allBytes(4) }), null, 'stale generation');
     assert.equal(await storage.documents.compact({ id: crypto.randomUUID(), expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'no such document');
-    assert.deepEqual(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), { version: 3, generation: 1 });
+    assert.deepEqual(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), { version: 2, generation: 1 });
     const state = await storage.documents.load(id);
     assert.deepEqual([state.content, state.updatedAt.getTime(), state.lastSavedBy], [before.content, before.updatedAt.getTime(), before.lastSavedBy]);
     const got = await storage.documents.loadCollab(id);
-    assert.deepEqual([got.version, got.generation, got.ydoc.equals(allBytes(4))], [3, 1, true]);
-    assert.equal(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'the winner moved both values');
+    assert.deepEqual([got.version, got.generation, got.ydoc.equals(allBytes(4))], [2, 1, true]);
+    assert.equal(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'the winner moved the generation');
   });
 
   test(label + ': 2f loadCollab with known values reads neither content nor ydoc when nothing changed', async () => {

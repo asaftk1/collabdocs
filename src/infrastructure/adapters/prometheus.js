@@ -80,6 +80,34 @@ function createMetrics({ authProvider }) {
     labelNames: ['shared'],
     registers: [registry]
   });
+  // 2f-4 (P2-F1, P2-F3): collaborative editing. Bounded labels only (no document ids).
+  const collabCounter = (name, help, labelNames, values) => {
+    const c = new promClient.Counter({ name, help, labelNames, registers: [registry] });
+    for (const v of values) c.inc({ [labelNames[0]]: v }, 0);
+    return c;
+  };
+  const collabUpdates = collabCounter('collab_updates_total', 'Client updates by result', ['result'],
+    ['ok', 'too_large', 'malformed', 'forbidden', 'frozen', 'not_found']);
+  // The CollabPersistFailing alert reads result="error" and "frozen".
+  const collabPersists = collabCounter('collab_persist_total', 'Persists of collaborative documents by result', ['result'],
+    ['ok', 'unchanged', 'noop', 'error', 'frozen']);
+  const collabCasRetries = new promClient.Counter({
+    name: 'collab_persist_cas_retries_total', help: 'Persist compare-and-set losses that were retried', registers: [registry]
+  });
+  collabCasRetries.inc(0);
+  const collabFrozen = collabCounter('collab_frozen_total', 'Documents frozen for editors, by reason', ['reason'], ['text', 'fragmented']);
+  const collabCompactions = collabCounter('collab_compactions_total', 'ydoc compactions by result', ['result'],
+    ['compacted', 'skipped_busy', 'skipped_unknown', 'conflict', 'small']);
+  const collabResyncs = collabCounter('collab_generation_resync_total', 'Clients that had to resync after a generation change, by kind', ['kind'], []);
+  const collabRejected = collabCounter('collab_rejected_total', 'Opens refused, by reason', ['reason'], ['busy', 'cap']);
+  const collabPersistBytes = new promClient.Histogram({
+    name: 'collab_persist_ydoc_bytes', help: 'Size of the ydoc written by one persist',
+    buckets: [1e3, 4e3, 16e3, 64e3, 256e3, 1e6, 4e6, 1e7], registers: [registry]
+  });
+  let collabOpen = { count: () => 0, bytes: () => 0 };
+  new promClient.Gauge({ name: 'collab_open_docs', help: 'Documents open in the collaboration engine on this replica', registers: [registry], collect() { this.set(collabOpen.count()); } });
+  new promClient.Gauge({ name: 'collab_open_ydoc_bytes', help: 'Encoded ydoc bytes of the open documents on this replica', registers: [registry], collect() { this.set(collabOpen.bytes()); } });
+
   for (const shared of ['true', 'false']) saveConflicts.inc({ shared }, 0);
   for (const kind of ['storage', 'unhandled']) appErrors.inc({ kind }, 0);
   for (const result of ['success', 'invalid', 'rejected', 'error']) logins.inc({ result, provider: authProvider }, 0);
@@ -106,6 +134,15 @@ function createMetrics({ authProvider }) {
     countPubsubError() {
       pubsubErrors.inc();
     },
+    collabUpdate: (result) => collabUpdates.inc({ result }),
+    collabPersist: (result) => collabPersists.inc({ result }),
+    collabCasRetry: () => collabCasRetries.inc(),
+    collabFrozen: (reason) => collabFrozen.inc({ reason }),
+    collabCompaction: (result) => collabCompactions.inc({ result }),
+    collabGenerationResync: (kind) => collabResyncs.inc({ kind }),
+    collabRejected: (reason) => collabRejected.inc({ reason }),
+    collabPersistBytes: (n) => collabPersistBytes.observe(n),
+    collabOpenSource: (source) => { collabOpen = source; },
     connectionSource(fn) {
       connections = fn;
     },

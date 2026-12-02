@@ -70,7 +70,7 @@ test('the scan sees the code (it is not passing because it reads nothing)', () =
   assert.match(code(fetchSite), /\bfetch\(/);
   // Since 5d: the scan reads the application layer (P5-D5 mutation check 11: an empty src/application/ fails).
   const application = files.filter((rel) => rel.startsWith('src/application/')).map((rel) => path.posix.basename(rel)).sort();
-  assert.deepEqual(application, ['dispatcher.js', 'documents.js', 'errors.js', 'index.js', 'mappers.js', 'realtime.js', 'revisions.js', 'sharing.js']);
+  assert.deepEqual(application, ['collab.js', 'dispatcher.js', 'documents.js', 'errors.js', 'index.js', 'mappers.js', 'realtime.js', 'revisions.js', 'sharing.js']);
   assert.ok(requiresOf('src/application/index.js').includes('./realtime'));
 });
 

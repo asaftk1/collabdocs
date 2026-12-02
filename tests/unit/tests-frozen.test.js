@@ -40,6 +40,8 @@ const modified = {
   'tests/fakes/memory-realtime.js': { reason: 'sync and update methods on the in-memory gateway (P2-F1 c, additive)' },
   'tests/fakes/test-app.js': { reason: 'passes the fake collab to createApplication (P5-D6 allow-list, kept)' },
   'tests/contract/documents.contract.js': { reason: 'ydoc cases in the storage contract (P2-F1 a, additive)' },
+  'tests/run.js': { reason: 'additive: the load group also runs collab-persist.test.js (2f-4)' },
+  'tests/unit/route-shape.test.js': { reason: 'additive: U16-U19 per PL-2(a)' },
   'tests/unit/layers.test.js': { reason: 'learns the single yjs import site (AC-F12)' },
   'tests/unit/public-collision.test.js': { reason: 'its createApp call gets the collab dependency (P5-D6 allow-list, kept)' },
   // replaced or re-expressed in 2f-4 / 2f-5 (P2-F2 lists)

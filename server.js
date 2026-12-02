@@ -16,6 +16,7 @@ const { createPostgresStorage } = require('./src/infrastructure/adapters/postgre
 const { createSocketIoGateway } = require('./src/infrastructure/adapters/socketio');
 const { setupRedis } = require('./src/infrastructure/adapters/redis-fanout');
 const { createRealtimeHandlers } = require('./src/web/realtime/handlers');
+const { createYjsEngine, assertCollabEngine } = require('./src/infrastructure/adapters/yjs');
 
 // ----- 1. Configuration, read from the environment once -----
 const config = {
@@ -75,6 +76,17 @@ const identity = createWorkosProvider({ ...config.workos, metrics });
 metrics.connectionSource(() => realtime.connectionCount());
 metrics.poolWaitingSource(() => storage.poolWaiting());
 
+// The collaborative-editing engine (P2-F1, 2f-4). `collab` is a required dependency of the application layer, which does
+// not check it (D5): this is the one check, before the server listens.
+const collab = createYjsEngine();
+try {
+  assertCollabEngine(collab);
+} catch (err) {
+  log.error('invalid wiring: ' + err.message, err, 'unhandled');
+  process.exit(1);
+}
+metrics.collabOpenSource({ count: () => collab.openCount(), bytes: () => collab.openBytes() });
+
 // The application layer (P5-D5 W1): the use cases and the dispatcher, built once; and the AuthService.
 const application = createApplication({
   documents: storage.documents,
@@ -82,6 +94,7 @@ const application = createApplication({
   users: storage.users,
   sessions: storage.sessions,
   realtime,
+  collab,
   now: () => new Date(),
   log
 });
@@ -90,7 +103,7 @@ const auth = createAuthService({
 });
 
 // Real-time handlers (P5-D5 amendment D1a): the handshake and the session sweep, plus U14 and U15.
-const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log });
+const realtimeHandlers = createRealtimeHandlers({ sessions: storage.sessions, application, log, realtime, metrics });
 
 // ----- 4. createApp(deps) -----
 const app = createApp({
@@ -120,9 +133,15 @@ server.listen(config.port, () => {
 });
 
 // ----- 7. Shutdown order: real-time first (it also closes the HTTP server), then storage, then exit -----
+// 2f-4 (AC-F18): every dirty collaborative document is persisted once (within a deadline) before the sockets close.
 process.on('SIGTERM', () => {
   log('info', { msg: 'shutting down' });
-  realtime.close().then(() => {
+  realtimeHandlers.flushCollab().then((stillDirty) => {
+    if (stillDirty > 0) log.error('shutdown with unpersisted collaborative documents: ' + stillDirty, new Error('flush deadline'), 'storage');
+  }, (err) => log.error('collab flush failed', err, 'storage')).then(() => {
+    realtimeHandlers.collab.stop();
+    return realtime.close();
+  }).then(() => {
     storage.close().then(() => process.exit(0), () => process.exit(1));
   });
 });

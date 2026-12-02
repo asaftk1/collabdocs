@@ -125,3 +125,24 @@ tests:
             exp_annotations:
               summary: 'Cross-replica live updates degraded on app1:3000'
               description: 'Redis pub/sub errors for over a minute. Tabs on different replicas do not see each other live; saving still works. Check the redis service.'
+
+  # CollabPersistFailing: error results growing for over 2 minutes fire; only ok results never do.
+  - interval: 15s
+    input_series:
+      - series: 'collab_persist_total{job="app",instance="app1:3000",result="error"}'
+        values: '0+1x20'
+      - series: 'collab_persist_total{job="app",instance="app2:3000",result="ok"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CollabPersistFailing
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: CollabPersistFailing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              instance: app1:3000
+            exp_annotations:
+              summary: 'Persisting collaborative documents fails on app1:3000'
+              description: 'Persist errors for over 2 minutes (database unavailable, a document frozen over the size limit, or repeated compare-and-set losses). Check /healthz, the app logs and db_pool_waiting.'

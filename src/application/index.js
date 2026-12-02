@@ -4,16 +4,18 @@
 // internal. Ports are injected (no runtime import of src/infrastructure/).
 //
 // deps: documents, revisions, users, sessions (repositories), realtime (the RealtimeGateway: the dispatcher's
-// effects and U15's disconnects), now () => Date, log (createLog from src/infrastructure/log.js).
+// effects and U15's disconnects), collab (the CollabEngine, required since 2f-4; the check is the startup
+// assertion of server.js, D5), collabLimits (optional overrides, tests), now () => Date, log (createLog from src/infrastructure/log.js).
 const { createDispatcher } = require('./dispatcher');
 const documents = require('./documents');
 const sharing = require('./sharing');
 const revisions = require('./revisions');
 const realtime = require('./realtime');
+const collab = require('./collab');
 
 function createApplication(deps) {
   const dispatch = createDispatcher({ realtime: deps.realtime, log: deps.log });
-  const d = { documents: deps.documents, revisions: deps.revisions, users: deps.users, sessions: deps.sessions, realtime: deps.realtime, now: deps.now, dispatch };
+  const d = { documents: deps.documents, revisions: deps.revisions, users: deps.users, sessions: deps.sessions, realtime: deps.realtime, collab: deps.collab, collabLimits: deps.collabLimits, now: deps.now, dispatch };
   return {
     listDocuments: documents.listDocuments(d),
     createDocument: documents.createDocument(d),
@@ -30,6 +32,10 @@ function createApplication(deps) {
     restoreRevision: revisions.restoreRevision(d),
     joinDocument: realtime.joinDocument(d),
     checkLiveAccess: realtime.checkLiveAccess(d),
+    syncDocument: collab.syncDocument(d),
+    applyUpdate: collab.applyUpdate(d),
+    persistDocument: collab.persistDocument(d),
+    releaseDocument: collab.releaseDocument(d),
     dispatch
   };
 }

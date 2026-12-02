@@ -136,10 +136,11 @@ function createYjsEngine({ maxText = defaults.maxText, maxUpdate = defaults.maxU
 
     mergeStored(docId, stored) {
       const e = entry(docId);
+      const before = Y.encodeStateVector(e.doc);
       Y.applyUpdate(e.doc, stored, 'stored');
       const ydoc = Y.encodeStateAsUpdate(e.doc);
       track(e, ydoc);
-      return { ydoc, content: e.text.toString() };
+      return { ydoc, content: e.text.toString(), diff: Y.encodeStateAsUpdate(e.doc, before) };
     },
 
     replaceText(docId, text) {
@@ -157,4 +158,14 @@ function createYjsEngine({ maxText = defaults.maxText, maxUpdate = defaults.maxU
   };
 }
 
-module.exports = { createYjsEngine };
+const engineMethods = ['seed', 'open', 'close', 'sync', 'apply', 'snapshot', 'mergeStored', 'replaceText', 'openCount', 'openBytes'];
+
+// The startup check of server.js (P2-F1 D5): `collab` is required, and createApplication does not check it, so a missing
+// or partial engine is caught once, before the server listens. Throws an Error naming what is missing.
+function assertCollabEngine(engine) {
+  if (!engine || typeof engine !== 'object') throw new Error('collab engine is not wired');
+  const missing = engineMethods.filter((m) => typeof engine[m] !== 'function');
+  if (missing.length > 0) throw new Error('collab engine is missing: ' + missing.join(', '));
+}
+
+module.exports = { createYjsEngine, assertCollabEngine, engineMethods };

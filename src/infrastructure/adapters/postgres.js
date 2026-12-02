@@ -136,12 +136,13 @@ function createPostgresStorage({ connectionString, onIdleError }) {
       };
     },
 
-    // P2-F3: rebuild of the Yjs lineage. One compare-and-set on (version, generation); content, updatedAt and
-    // lastSavedBy stay (it is not a user edit). Also used when the stored ydoc is NULL or no longer matches
+    // P2-F3: rebuild of the Yjs lineage. One compare-and-set on (version, generation); only ydoc and generation change
+    // (version stays: the generation alone makes every in-flight persist or PUT fail its own compare-and-set, and a
+    // client's version stays valid after a rebuild or a compaction; 2f-4 amendment). Also used when the stored ydoc is NULL or no longer matches
     // `content` (the open-time rebuild, D3). null when either value no longer matches or the document is gone.
     async compact({ id, expectedVersion, expectedGeneration, ydoc }) {
       const { rows } = await query(
-        'UPDATE documents SET ydoc = $4::bytea, generation = generation + 1, version = version + 1 ' +
+        'UPDATE documents SET ydoc = $4::bytea, generation = generation + 1 ' +
         'WHERE id = $1 AND version = $2 AND generation = $3 RETURNING version, generation',
         [id, expectedVersion, expectedGeneration, ydoc]
       );

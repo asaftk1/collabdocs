@@ -65,6 +65,21 @@ function createSocketIoGateway({ fanout = null } = {}) {
           ack({ ok: true }); // exactly { ok: true }: the stored right never reaches the client
         });
 
+        // 2f-4 (P2-F1): Yjs sync and updates. The handlers decide; an ack is required (without one the call is ignored).
+        socket.on('sync', async (msg, ack) => {
+          if (typeof ack !== 'function') return;
+          ack(await handlers.onSync(view(socket), msg));
+        });
+        socket.on('update', async (msg, ack) => {
+          if (typeof ack !== 'function') return;
+          const answer = await handlers.onUpdate(view(socket), msg);
+          if (answer.ok) {
+            socket.to('doc:' + answer.relay.docId).emit('update', answer.relay);
+            return ack({ ok: true });
+          }
+          ack(answer);
+        });
+
         // Relayed to everyone in the room except the sender.
         socket.on('edit', (msg) => {
           const relay = handlers.onEdit(view(socket), msg);
@@ -82,6 +97,32 @@ function createSocketIoGateway({ fanout = null } = {}) {
     // To everyone in the room, the sender included ("saved"). Not awaited by the caller.
     broadcastToDoc(docId, event, payload) {
       io.to('doc:' + docId).emit(event, payload);
+    },
+
+    // 2f-4. Binary Yjs payloads to the whole room on every replica (the replace of a PUT or a restore).
+    broadcastUpdateToDoc(docId, event, payload) {
+      io.to('doc:' + docId).emit(event, payload);
+    },
+
+    // 2f-4 (D1). This replica's sockets only (`io.local`): the persist tick's diff, and `reset`.
+    broadcastLocalToDoc(docId, event, payload) {
+      io.local.to('doc:' + docId).emit(event, payload);
+    },
+
+    // 2f-4 (P2-F3, O1). null = unknown. With Redis configured, the count needs both clients ready and an answer within 1 s.
+    async clusterMemberCount(docId) {
+      if (!io) return null;
+      if (fanout && !(fanout.pub.isReady && fanout.sub.isReady)) return null;
+      let timer;
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1000); });
+      try {
+        const sockets = await Promise.race([io.in('doc:' + docId).fetchSockets(), timeout]);
+        return sockets === null ? null : sockets.length;
+      } catch (err) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
     },
 
     // C7: the session's sockets are closed on every replica (through Redis when it is up).

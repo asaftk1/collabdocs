@@ -13,13 +13,18 @@ const crypto = require('node:crypto');
 const { Document } = require('../domain/document');
 const { notFound, conflict } = require('./errors');
 const { toDocument, toListItem } = require('./mappers');
+const { collabSteps } = require('./collab');
 
-async function loadDocument(documents, docId) {
+async function loadState(documents, docId) {
   const state = await documents.load(docId);
   if (!state) {
     throw notFound();
   }
-  return Document.load(state);
+  return state;
+}
+
+async function loadDocument(documents, docId) {
+  return Document.load(await loadState(documents, docId));
 }
 
 // A write that found another version (or no document) after the domain accepted it: the domain is asked
@@ -65,26 +70,40 @@ const getDocument = ({ documents }) => async ({ userId, docId }) => {
   return toDocument(doc);
 };
 
-/** U4 SaveDocument. Input { userId, docId, content, version }. Output the document DTO; conflict carries { currentVersion, shared }. */
-const saveDocument = ({ documents, now, dispatch }) => async ({ userId, docId, content, version }) => {
-  const doc = await loadDocument(documents, docId);
+/**
+ * U4 SaveDocument. Input { userId, docId, content, version }. Output the document DTO; conflict carries { currentVersion, shared }.
+ * 2f-4 (P2-F1 D2): a flush then a replace transaction in ONE write. The domain is asked first on the stored state (rights, stale
+ * version, limits: the same answers as before); then the live text is flushed in, the revision is taken from it, the text is
+ * replaced in the engine and written together with the merged ydoc, and every editor receives the replace.
+ */
+const saveDocument = (d) => async ({ userId, docId, content, version }) => {
+  const { documents, now, dispatch } = d;
+  const steps = collabSteps(d);
+  const state = await loadState(documents, docId);
   const at = now();
-  let rows;
   try {
-    rows = doc.save(userId, content, version, at);
+    Document.load(state).save(userId, content, version, at);
   } catch (err) {
-    throw staleToConflict(err, doc, true);
+    throw staleToConflict(err, Document.load(state), true);
   }
-  const saved = await documents.saveContent({ id: doc.id, expectedVersion: version, content, savedBy: userId, now: at, revisions: plainRows(rows) });
+  const flushed = await steps.flush(state.id);
+  if (!flushed) {
+    throw notFound();
+  }
+  const doc = Document.load(flushed.content === state.content ? state : { ...state, content: flushed.content });
+  const rows = doc.save(userId, content, version, at);
+  const saved = await steps.replaceAndSave({ docId: doc.id, content, savedBy: userId, version, at, rows: plainRows(rows) });
   if (!saved) {
     return afterLostWrite(documents, doc.id, userId, 'edit', true);
   }
   dispatch(doc.pullEvents(), { saved });
+  steps.releaseIfUnwatched(doc.id);
   return toDocument(saved);
 };
 
 /** U5 DeleteDocument. Input { userId, docId }. Output nothing. */
-const deleteDocument = ({ documents, now, dispatch }) => async ({ userId, docId }) => {
+const deleteDocument = (d) => async ({ userId, docId }) => {
+  const { documents, now, dispatch } = d;
   const doc = await loadDocument(documents, docId);
   doc.delete(userId, now());
   // Two deletes racing past the load: the loser finds nothing and gets 404, as in Phase 3 (finding 5).
@@ -92,10 +111,11 @@ const deleteDocument = ({ documents, now, dispatch }) => async ({ userId, docId 
     throw notFound();
   }
   dispatch(doc.pullEvents(), {});
+  collabSteps(d).drop(doc.id); // the open document of this replica goes with the row; DocumentDeleted disconnects every replica's sockets
 };
 
 module.exports = {
   listDocuments, createDocument, getDocument, saveDocument, deleteDocument,
   // shared private steps (sharing.js, revisions.js)
-  loadDocument, afterLostWrite, staleToConflict, plainRows
+  loadState, loadDocument, afterLostWrite, staleToConflict, plainRows
 };

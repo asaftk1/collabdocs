@@ -34,3 +34,14 @@ groups:
         annotations:
           summary: 'Cross-replica live updates degraded on {{ $labels.instance }}'
           description: 'Redis pub/sub errors for over a minute. Tabs on different replicas do not see each other live; saving still works. Check the redis service.'
+
+      # P2-F1 a: persisting collaborative documents keeps failing. Live editing continues in memory and
+      # in the clients, but text newer than the last good persist is lost if the replica dies.
+      - alert: CollabPersistFailing
+        expr: sum by (instance) (increase(collab_persist_total{job="app", result=~"error|frozen"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Persisting collaborative documents fails on {{ $labels.instance }}'
+          description: 'Persist errors for over 2 minutes (database unavailable, a document frozen over the size limit, or repeated compare-and-set losses). Check /healthz, the app logs and db_pool_waiting.'
