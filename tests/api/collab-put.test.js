@@ -49,3 +49,32 @@ test('deleting an open document disconnects its sockets on both replicas', async
   assert.ok(await until(() => !a.socket.connected && !b.socket.connected, 5000), 'both sockets were closed');
   assert.equal((await call(user, 'GET', '/api/docs/' + doc.id)).status, 404);
 });
+
+// P2-F1 D2 tradeoff, the other side of collab-history.test.js: a PUT that reaches the replica where the typist's last second
+// is NOT open cannot flush it. The checkpoint misses it, but the text must not be lost (P1-FR3): after the next sync it is in
+// the document (maybe as fragments among the replaced text) and every editor ends on the same text.
+test('a PUT on the other replica does not lose the typist\'s last second: it survives in the converged document', async () => {
+  const subsequence = (needle, hay) => { let i = 0; for (const ch of hay) if (ch === needle[i]) i++; return i === needle.length; };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const user = await register(entry);
+    const doc = await newDoc(user);
+    const typist = await openClient(app1, user.cookie, doc.id);
+    const peer = await openClient(app2, user.cookie, doc.id);
+    typist.type('good text');
+    assert.ok(await until(async () => (await call(user, 'GET', '/api/docs/' + doc.id)).body.content === 'good text', 6000));
+    const v0 = (await call(user, 'GET', '/api/docs/' + doc.id)).body.version;
+    typist.type(' LATE');
+    const put = await call(user, 'PUT', '/api/docs/' + doc.id, { content: 'bad edit', version: v0 }, app2);
+    if (put.status === 409) continue; // a persist tick stored the typing first: nothing unpersisted was left to test
+    assert.equal(put.status, 200, 'the PUT went through at the version before the typing: the typing was unpersisted');
+    // the replace reaches app1 through Redis and the typing reaches the stored state at the next persist tick: wait for both
+    const converged = await until(() => typist.value() === peer.value() && typist.value().includes('bad edit') && subsequence(' LATE', typist.value()), 8000);
+    assert.ok(converged, 'both editors end on the same text');
+    const text = typist.value();
+    assert.ok(text.includes('bad edit'), 'the replace is there: ' + text);
+    assert.ok(subsequence(' LATE', text), 'the late typing survives: ' + text);
+    assert.ok(await until(async () => (await call(user, 'GET', '/api/docs/' + doc.id)).body.content === text, 8000), 'the stored document holds the same text');
+    return;
+  }
+  assert.fail('every attempt met a persist tick first');
+});

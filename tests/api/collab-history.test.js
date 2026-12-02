@@ -12,7 +12,7 @@ test.after(closeAll);
 const urls = (process.env.API_URLS || entry).split(',').filter(Boolean);
 const [app1, app2] = [urls[0], urls[urls.length - 1]];
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
-const call = (user, method, path, body) => rawCall(entry, method, path, { cookie: user.cookie, body });
+const call = (user, method, path, body, base = entry) => rawCall(base, method, path, { cookie: user.cookie, body });
 const shared = {};
 
 test('a PUT after live typing keeps that text in a checkpoint revision', { timeout: 4 * 60 * 1000 }, async () => {
@@ -34,7 +34,9 @@ test('a PUT after live typing keeps that text in a checkpoint revision', { timeo
     live += marker;
     await until(() => a.acks.length >= attempt + 2, 2000);
     const version = (await call(owner, 'GET', d)).body.version;
-    put = await call(editor, 'PUT', d, { content: 'bad edit', version });
+    // To app1, where the typist's document is open: typing is on one replica for up to the 1 s persist window, and a PUT that
+    // reaches the other replica (as nginx's balancing sometimes does) cannot see it (P2-F1: the known window).
+    put = await call(editor, 'PUT', d, { content: 'bad edit', version }, app1);
     if (put.status === 200) break;
   }
   assert.equal(put.status, 200, 'the PUT went through');
@@ -54,7 +56,7 @@ test('a restore after live typing has that text in before_restore, and every edi
   assert.ok(await b.waitFor('bad edit EXTRA'));
   await until(() => a.acks.length >= 2, 2000);
   const version = (await call(owner, 'GET', d)).body.version;
-  const restored = await call(editor, 'POST', d + '/revisions/1/restore', { version });
+  const restored = await call(editor, 'POST', d + '/revisions/1/restore', { version }, app1);
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.ok(await a.waitFor(live) && await b.waitFor(live), 'both replicas show the restored text');
   assert.ok(await until(() => b.events.some((e) => e.name === 'saved' && e.msg.restored === true && e.msg.hash === sha256(live)), 3000));

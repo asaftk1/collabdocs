@@ -1,6 +1,8 @@
 // 2f-4 (P2-F1, P2-F3; NFR2): load on the collaborative sync and persist path, at two targets reported separately.
 //   - 100 updates/s: asserts p95 edit-to-peer < 500 ms across both replicas, and that every update was acknowledged.
-//   - 400 updates/s: REPORT-ONLY (the design peak), asserts only that the run completed with every update acknowledged.
+//   - 400 updates/s (the design peak): ASSERTED since 2026-12-02 as the NFR4 evidence (architect decision, P2-F1 amendment 2f-4b):
+//     the socket path is the main write path, so NFR4 is judged here, not on the PUT 400/s test (which stays report-only).
+//     Same assertions as 100/s: p95 edit-to-peer < 500 ms, no refusal, no persist error, most updates timed.
 // Each document has a sender on app1 and a peer on app2 (the other replica, so the persist tick and the Redis relay are both
 // in the path); the sender appends one character per tick. Reported per run: edit-to-peer p50/p95/max, the persist count and
 // the ydoc bytes per persist (collab_persist_ydoc_bytes), the persist errors, and the WAL bytes written by Postgres.
@@ -144,8 +146,11 @@ test('collab: 100 updates/s across both replicas, p95 edit-to-peer < 500 ms, eve
   assert.ok(r.p95 < P95_LIMIT_MS, 'p95 ' + r.p95 + ' ms');
 });
 
-test('collab: 400 updates/s (design target): REPORT-ONLY, the target is not enforced', { timeout: 5 * 60 * 1000 }, async () => {
+test('collab: 400 updates/s (design peak, NFR4): p95 edit-to-peer < 500 ms, every update acknowledged', { timeout: 5 * 60 * 1000 }, async () => {
   const r = await runLoad(40, 100); // 40 documents x 10 updates/s
-  console.log('COLLAB LOAD 400/s (REPORT-ONLY) ' + JSON.stringify(r));
+  console.log('COLLAB LOAD 400/s (NFR4) ' + JSON.stringify(r));
   assert.ok(r.sent > 0 && r.refused === 0, 'the run completed with every update acknowledged');
+  assert.equal(r.persistErrors, 0, 'no persist failed');
+  assert.ok(r.measured > r.sent * 0.5, 'most updates were timed');
+  assert.ok(r.p95 < P95_LIMIT_MS, 'p95 ' + r.p95 + ' ms');
 });

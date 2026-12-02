@@ -134,6 +134,28 @@ test('U18: nothing local to write (savedBy null) or nothing changed writes nothi
   assert.equal(r.realtime.broadcasts.length, 1, 'one saved only');
 });
 
+test('U18 race: an update that lands while a persist is reading storage (savedBy null) is persisted by the next tick', async () => {
+  const w = await world();
+  const docId = await w.newDoc();
+  let inject = null;
+  const hooked = { ...w.storage.documents, loadCollab: async (id) => {
+    const out = await w.storage.documents.loadCollab(id);
+    const f = inject;
+    inject = null;
+    if (f) await f(); // the update arrives between the caller's dirty check and the snapshot
+    return out;
+  } };
+  const r = w.replica({ documents: hooked });
+  const c = await client(r, docId);
+  inject = () => c.type(0, 'late');
+  const first = await r.app.persistDocument({ docId, savedBy: null });
+  assert.equal(first.wrote, false, 'the caller had nothing to save');
+  assert.equal(textOf(r, docId), 'late', 'the update did land before the snapshot');
+  const second = await r.app.persistDocument({ docId, savedBy: w.owner });
+  assert.equal(second.wrote, true, 'the next tick persists it');
+  assert.equal((await stored(w, docId)).content, 'late');
+});
+
 test('U18: two replicas that both edited converge, and the merge returns the diff for the local room', async () => {
   const w = await world();
   const docId = await w.newDoc();
