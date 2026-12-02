@@ -90,10 +90,38 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       const t = at.getTime();
       const doc = {
         id, title, content: '', version: 1, ownerId, createdAt: t, updatedAt: t,
-        lastSavedBy: ownerId, lastRevisionNumber: null, lastRevisionAt: null, lastRevisionVersion: null
+        lastSavedBy: ownerId, lastRevisionNumber: null, lastRevisionAt: null, lastRevisionVersion: null,
+        ydoc: null, generation: 0
       };
       docs.push(doc);
       return copyDoc(doc);
+    },
+
+    // ----- 2f-2 (P2-F1, P2-F3) -----
+
+    async compact({ id, expectedVersion, expectedGeneration, ydoc }) {
+      gate();
+      const doc = docs.find((d) => d.id === norm('id', id) && d.version === expectedVersion && d.generation === expectedGeneration);
+      if (!doc) {
+        return null;
+      }
+      if (doc.version + 1 > maxInteger) {
+        throw constraint('integer out of range');
+      }
+      Object.assign(doc, { ydoc: Buffer.from(ydoc), generation: doc.generation + 1, version: doc.version + 1 });
+      return { version: doc.version, generation: doc.generation };
+    },
+
+    async loadCollab(id, known) {
+      gate();
+      const doc = docs.find((d) => d.id === norm('id', id));
+      if (!doc) {
+        return null;
+      }
+      if (known && known.version === doc.version && known.generation === doc.generation) {
+        return { unchanged: true, version: doc.version, generation: doc.generation };
+      }
+      return { unchanged: false, content: doc.content, ydoc: doc.ydoc ? Buffer.from(doc.ydoc) : null, version: doc.version, generation: doc.generation };
     },
 
     // ----- Phase 4 (P4-D7b 7b-1) -----
@@ -104,9 +132,14 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
       return doc ? stateOf(doc) : null;
     },
 
-    async saveContent({ id, expectedVersion, content, savedBy, now: at, revisions }) {
+    async saveContent({ id, expectedVersion, content, savedBy, now: at, revisions, ydoc, expectedGeneration }) {
       gate();
-      const doc = docs.find((d) => d.id === norm('id', id) && d.version === expectedVersion);
+      const withYdoc = ydoc !== undefined && ydoc !== null;
+      if (withYdoc && !Number.isInteger(expectedGeneration)) {
+        throw new TypeError('saveContent with a ydoc needs expectedGeneration');
+      }
+      const doc = docs.find((d) => d.id === norm('id', id) && d.version === expectedVersion &&
+        (!withYdoc || d.generation === expectedGeneration));
       if (!doc) {
         return null;
       }
@@ -124,12 +157,13 @@ function createMemoryStorage({ clock = { now: () => Date.now() } } = {}) {
           restoredFrom: r.restoredFrom, docVersion: r.docVersion, createdAt: r.createdAt.getTime()
         });
       }
-      Object.assign(doc, { content, version: doc.version + 1, updatedAt: at.getTime(), lastSavedBy: savedBy });
+      Object.assign(doc, { content, version: doc.version + 1, updatedAt: at.getTime(), lastSavedBy: savedBy, ydoc: withYdoc ? Buffer.from(ydoc) : null });
       if (revisions.length) {
         const last = revisions[revisions.length - 1];
         Object.assign(doc, { lastRevisionNumber: last.number, lastRevisionAt: last.createdAt.getTime(), lastRevisionVersion: last.docVersion });
       }
       return {
+        ...(withYdoc ? { generation: doc.generation } : {}),
         ...copyDoc(doc),
         lastSavedBy: doc.lastSavedBy,
         lastRevisionNumber: doc.lastRevisionNumber,

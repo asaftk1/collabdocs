@@ -313,4 +313,76 @@ module.exports = function documentsContract(label, make) {
     const waiting = storage.poolWaiting();
     assert.ok(Number.isInteger(waiting) && waiting >= 0);
   });
+
+  // ----- 2f-2 (P2-F1, P2-F3): ydoc, generation, compact, loadCollab (additive) -----
+
+  const allBytes = (n) => Buffer.from(Array.from({ length: n }, (_, i) => i % 256));
+
+  test(label + ': 2f ydoc: a legacy row has no ydoc and generation 0; load never returns either', async () => {
+    const { storage } = await make();
+    const id = await newDoc(storage, await newUser(storage));
+    assert.deepEqual(await storage.documents.loadCollab(id), { unchanged: false, content: '', ydoc: null, version: 1, generation: 0 });
+    const state = await storage.documents.load(id);
+    assert.equal('ydoc' in state || 'generation' in state, false);
+    assert.equal(await storage.documents.loadCollab(crypto.randomUUID()), null);
+  });
+
+  test(label + ': 2f saveContent with a ydoc: stored byte for byte, generation checked, nothing written on a mismatch', async () => {
+    const { storage } = await make();
+    const owner = await newUser(storage);
+    const id = await newDoc(storage, owner);
+    const bytes = allBytes(300);
+    const saved = await storage.documents.saveContent({ id, expectedVersion: 1, content: 'abc', savedBy: owner, now: T(5), revisions: [], ydoc: bytes, expectedGeneration: 0 });
+    assert.deepEqual([saved.version, saved.generation, saved.content], [2, 0, 'abc']);
+    const got = await storage.documents.loadCollab(id);
+    assert.deepEqual([got.unchanged, got.content, got.version, got.generation], [false, 'abc', 2, 0]);
+    assert.ok(Buffer.isBuffer(got.ydoc) && got.ydoc.equals(bytes));
+    const rev = revision({ content: 'abc', savedBy: owner, docVersion: 3, createdAt: T(9) });
+    assert.equal(await storage.documents.saveContent({ id, expectedVersion: 2, content: 'zzz', savedBy: owner, now: T(6), revisions: [rev], ydoc: allBytes(5), expectedGeneration: 7 }), null);
+    assert.equal(await storage.documents.saveContent({ id, expectedVersion: 1, content: 'zzz', savedBy: owner, now: T(6), revisions: [], ydoc: allBytes(5), expectedGeneration: 0 }), null);
+    assert.deepEqual(await storage.revisions.list(id), [], 'no revision is written on a mismatch');
+    const after = await storage.documents.loadCollab(id);
+    assert.deepEqual([after.content, after.version, after.ydoc.length], ['abc', 2, 300]);
+    await assert.rejects(storage.documents.saveContent({ id, expectedVersion: 2, content: 'q', savedBy: owner, now: T(7), revisions: [], ydoc: bytes }), TypeError);
+  });
+
+  test(label + ': 2f saveContent without a ydoc clears it and leaves the generation', async () => {
+    const { storage } = await make();
+    const owner = await newUser(storage);
+    const id = await newDoc(storage, owner);
+    await storage.documents.saveContent({ id, expectedVersion: 1, content: 'a', savedBy: owner, now: T(1), revisions: [], ydoc: allBytes(10), expectedGeneration: 0 });
+    const saved = await storage.documents.saveContent({ id, expectedVersion: 2, content: 'b', savedBy: owner, now: T(2), revisions: [] });
+    assert.equal('generation' in saved, false);
+    assert.deepEqual(await storage.documents.loadCollab(id), { unchanged: false, content: 'b', ydoc: null, version: 3, generation: 0 });
+  });
+
+  test(label + ': 2f compact: one compare-and-set on version and generation; content, time and saver stay; works on a NULL ydoc', async () => {
+    const { storage } = await make();
+    const owner = await newUser(storage);
+    const editor = await newUser(storage);
+    const id = await newDoc(storage, owner, T(1000));
+    await storage.documents.saveContent({ id, expectedVersion: 1, content: 'text', savedBy: editor, now: T(2000), revisions: [] });
+    const before = await storage.documents.load(id);
+    assert.equal(await storage.documents.compact({ id, expectedVersion: 1, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'stale version');
+    assert.equal(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 1, ydoc: allBytes(4) }), null, 'stale generation');
+    assert.equal(await storage.documents.compact({ id: crypto.randomUUID(), expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'no such document');
+    assert.deepEqual(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), { version: 3, generation: 1 });
+    const state = await storage.documents.load(id);
+    assert.deepEqual([state.content, state.updatedAt.getTime(), state.lastSavedBy], [before.content, before.updatedAt.getTime(), before.lastSavedBy]);
+    const got = await storage.documents.loadCollab(id);
+    assert.deepEqual([got.version, got.generation, got.ydoc.equals(allBytes(4))], [3, 1, true]);
+    assert.equal(await storage.documents.compact({ id, expectedVersion: 2, expectedGeneration: 0, ydoc: allBytes(4) }), null, 'the winner moved both values');
+  });
+
+  test(label + ': 2f loadCollab with known values reads neither content nor ydoc when nothing changed', async () => {
+    const { storage } = await make();
+    const owner = await newUser(storage);
+    const id = await newDoc(storage, owner);
+    await storage.documents.saveContent({ id, expectedVersion: 1, content: 'big', savedBy: owner, now: T(1), revisions: [], ydoc: allBytes(1000), expectedGeneration: 0 });
+    assert.deepEqual(await storage.documents.loadCollab(id, { version: 2, generation: 0 }), { unchanged: true, version: 2, generation: 0 });
+    const stale = await storage.documents.loadCollab(id, { version: 1, generation: 0 });
+    assert.deepEqual([stale.unchanged, stale.content, stale.ydoc.length, stale.version], [false, 'big', 1000, 2]);
+    assert.equal((await storage.documents.loadCollab(id, { version: 2, generation: 5 })).unchanged, false);
+    assert.equal(await storage.documents.loadCollab(crypto.randomUUID(), { version: 2, generation: 0 }), null);
+  });
 };

@@ -56,14 +56,17 @@ const grantsOf = (alias) =>
 
 // The one-statement save (P4-D7b 7b-4): the conditional UPDATE, then the revision rows only from the updated
 // row. A version mismatch updates nothing, so nothing is inserted. RETURNING gives the new values.
-const saveSql = `
+// Two variants (2f-2): without ydoc the stored ydoc is cleared (content-only writers: the old code path and
+// rollback); with ydoc it is replaced and the write also requires the generation the caller read ($17).
+const saveSqlFor = (withYdoc) => `
 WITH upd AS (
   UPDATE documents SET
     content = $3, version = version + 1, updated_at = $5, last_saved_by = $4,
+    ydoc = ${withYdoc ? '$16::bytea' : 'NULL'},
     last_revision_number = COALESCE($6::integer, last_revision_number),
     last_revision_at = CASE WHEN $6::integer IS NULL THEN last_revision_at ELSE $7::timestamptz END,
     last_revision_version = CASE WHEN $6::integer IS NULL THEN last_revision_version ELSE $8::integer END
-  WHERE id = $1 AND version = $2
+  WHERE id = $1 AND version = $2${withYdoc ? ' AND generation = $17::integer' : ''}
   RETURNING *
 ), ins AS (
   INSERT INTO revisions (document_id, number, content, saved_by, kind, restored_from, doc_version, created_at)
@@ -72,6 +75,8 @@ WITH upd AS (
     AS r(number, content, saved_by, kind, restored_from, doc_version, created_at)
 )
 SELECT * FROM upd`;
+const saveSql = saveSqlFor(false);
+const saveYdocSql = saveSqlFor(true);
 
 // options: { connectionString, onIdleError(err) }
 function createPostgresStorage({ connectionString, onIdleError }) {
@@ -104,24 +109,60 @@ function createPostgresStorage({ connectionString, onIdleError }) {
       return rows.length ? toState(rows[0], rows[0].grants) : null;
     },
 
-    async saveContent({ id, expectedVersion, content, savedBy, now, revisions }) {
+    async saveContent({ id, expectedVersion, content, savedBy, now, revisions, ydoc, expectedGeneration }) {
+      const withYdoc = ydoc !== undefined && ydoc !== null;
+      if (withYdoc && !Number.isInteger(expectedGeneration)) {
+        throw new TypeError('saveContent with a ydoc needs expectedGeneration');
+      }
       const last = revisions.length ? revisions[revisions.length - 1] : null;
       const column = (key) => revisions.map((r) => r[key]);
-      const { rows } = await query(saveSql, [
+      const params = [
         id, expectedVersion, content, savedBy, now,
         last && last.number, last && last.createdAt, last && last.docVersion,
         column('number'), column('content'), column('savedBy'), column('kind'), column('restoredFrom'),
         column('docVersion'), column('createdAt')
-      ]);
+      ];
+      if (withYdoc) params.push(ydoc, expectedGeneration);
+      const { rows } = await query(withYdoc ? saveYdocSql : saveSql, params);
       if (!rows.length) return null;
       const row = rows[0];
       return {
+        ...(withYdoc ? { generation: row.generation } : {}),
         ...toDocument(row),
         lastSavedBy: row.last_saved_by,
         lastRevisionNumber: row.last_revision_number,
         lastRevisionAt: row.last_revision_at,
         lastRevisionVersion: row.last_revision_version
       };
+    },
+
+    // P2-F3: rebuild of the Yjs lineage. One compare-and-set on (version, generation); content, updatedAt and
+    // lastSavedBy stay (it is not a user edit). Also used when the stored ydoc is NULL or no longer matches
+    // `content` (the open-time rebuild, D3). null when either value no longer matches or the document is gone.
+    async compact({ id, expectedVersion, expectedGeneration, ydoc }) {
+      const { rows } = await query(
+        'UPDATE documents SET ydoc = $4::bytea, generation = generation + 1, version = version + 1 ' +
+        'WHERE id = $1 AND version = $2 AND generation = $3 RETURNING version, generation',
+        [id, expectedVersion, expectedGeneration, ydoc]
+      );
+      return rows.length ? { version: rows[0].version, generation: rows[0].generation } : null;
+    },
+
+    // P2-F1 D1: what the persist tick reads. When `known` ({ version, generation }, what this replica last
+    // wrote) equals the stored values, neither content nor ydoc is read (CASE keeps the bytes out of the row).
+    async loadCollab(id, known) {
+      const { rows } = await query(
+        'SELECT version, generation, (version = $2::integer AND generation = $3::integer) AS unchanged, ' +
+        'CASE WHEN version = $2::integer AND generation = $3::integer THEN NULL ELSE content END AS content, ' +
+        'CASE WHEN version = $2::integer AND generation = $3::integer THEN NULL ELSE ydoc END AS ydoc ' +
+        'FROM documents WHERE id = $1',
+        [id, known ? known.version : null, known ? known.generation : null]
+      );
+      if (!rows.length) return null;
+      const row = rows[0];
+      return row.unchanged
+        ? { unchanged: true, version: row.version, generation: row.generation }
+        : { unchanged: false, content: row.content, ydoc: row.ydoc, version: row.version, generation: row.generation };
     },
 
     // P4-D5 5c (i): grant changes are serialized by a row lock; decide() re-checks the rules under it.

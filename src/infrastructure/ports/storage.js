@@ -77,6 +77,29 @@
  *   One statement: the conditional write (version = expectedVersion; version + 1, updatedAt = now) and the
  *   0-2 revision rows, all or nothing. The revision summary is set from the last row given. Returns the new
  *   values, or null when the version no longer matches or the document is gone (no revision is written then).
+ * @property {(s: { id: string, expectedVersion: number, content: string, savedBy: string, now: Date,
+ *   revisions: RevisionRow[], ydoc?: Buffer, expectedGeneration?: number }) => Promise<(Document & { lastSavedBy: string,
+ *   lastRevisionNumber: number|null, lastRevisionAt: Date|null, lastRevisionVersion: number|null, generation?: number })|null>} saveContent
+ *   2f-2 (P2-F1): `ydoc` and `expectedGeneration` are optional and go together. WITH `ydoc` (the Yjs persist, and
+ *   PUT and restore, which go through the engine) the stored ydoc is replaced, the write also requires
+ *   generation = expectedGeneration (a mismatch returns null and writes nothing), and the result carries the
+ *   `generation`. A ydoc without expectedGeneration is a programming error (TypeError). WITHOUT `ydoc` the stored
+ *   ydoc is set to NULL and the generation is unchanged: this is the content-only write of the Phase 4-5 code
+ *   and of old code after a rollback; the open-time check then finds no ydoc and rebuilds (compact below). From
+ *   2f-4 no production caller omits ydoc; the method keeps the behaviour so a rollback stays safe.
+ * @property {(s: { id: string, expectedVersion: number, expectedGeneration: number, ydoc: Buffer }) =>
+ *   Promise<{ version: number, generation: number }|null>} compact
+ *   2f-2 (P2-F3): replaces the ydoc with a rebuilt one and adds 1 to both generation and version, in one
+ *   compare-and-set on (version, generation); content, updatedAt and lastSavedBy do not change (it is not a user
+ *   edit). Used by compaction and by the open-time rebuild (a NULL ydoc, or one that no longer matches `content`).
+ *   null when either value no longer matches or the document is gone. Two replicas rebuilding at once: one wins.
+ * @property {(id: string, known?: { version: number, generation: number }) => Promise<
+ *   { unchanged: true, version: number, generation: number } |
+ *   { unchanged: false, content: string, ydoc: Buffer|null, version: number, generation: number } | null>} loadCollab
+ *   2f-2 (P2-F1 D1): what the persist tick and the open read; no grants, no revision summary. When `known` (what
+ *   this replica last wrote) equals the stored version and generation, neither content nor the ydoc bytes are read
+ *   (`unchanged: true`). null when the document does not exist. `load` does not return ydoc or generation: the
+ *   document state and the API shapes never carry them.
  * @property {(id: string, decide: (state: DocumentState) => AccessChange) => Promise<{ change: AccessChange }|null>} changeAccess
  *   Under a row lock on the document: loads the state, calls decide (synchronous: the domain call), writes the
  *   change it returns. null when the document does not exist (decide is not called). An error thrown by decide
