@@ -58,6 +58,7 @@ const importSite = {
   redis: 'src/infrastructure/adapters/redis-fanout.js',
   '@socket.io/redis-adapter': 'src/infrastructure/adapters/redis-fanout.js',
   'prom-client': 'src/infrastructure/adapters/prometheus.js',
+  yjs: 'src/infrastructure/adapters/yjs.js',
   express: 'src/web/app.js'
 };
 const fetchSite = 'src/infrastructure/adapters/workos.js';
