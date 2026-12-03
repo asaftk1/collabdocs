@@ -95,6 +95,19 @@ function createSteps(d) {
     return { diff: m.diff };
   }
 
+  // One PUT or restore per document at a time on this replica (2f-6 fix): two of them interleaving let the first one's
+  // drop (a lost write, or the release after a save) close the document under the second, which then threw
+  // "not open" and answered 503 instead of 409. A queued call runs its whole path again (load, version check, flush).
+  // The tail never rejects, so a throw in one call (storage error, too_large) never blocks the next one.
+  const tails = new Map(); // docId -> promise of the last queued call
+  function exclusive(docId, fn) {
+    const run = (tails.get(docId) || Promise.resolve()).then(fn);
+    const tail = run.then(() => {}, () => {});
+    tails.set(docId, tail);
+    tail.then(() => { if (tails.get(docId) === tail) tails.delete(docId); });
+    return run;
+  }
+
   const setFrozen = (docId, reason) => {
     const first = !frozen.has(docId);
     frozen.set(docId, reason);
@@ -102,7 +115,7 @@ function createSteps(d) {
   };
 
   return {
-    limits, known, frozen, drop, open, syncWithStore, setFrozen,
+    limits, known, frozen, drop, open, syncWithStore, setFrozen, exclusive,
 
     // PUT and restore, step 1 (D2): open if needed, merge what peers stored, and return the live text.
     async flush(docId) {
@@ -241,8 +254,10 @@ const persistDocument = (d) => async ({ docId, savedBy }) => {
  * { released, compacted, reason? }. A document over the compaction trigger is compacted first, only when nobody
  * is connected on ANY replica (the cluster count is 0; null, unknown, skips it) and by one compare-and-set, so a
  * persist that raced it wins. Then the document leaves memory. Failures of the compaction never keep it in memory.
+ * It takes the per-document queue of PUT and restore (2f-6 fix): a release must not close a document under a PUT that is
+ * between its flush and its write, and a call queued behind a PUT finds the document already gone.
  */
-const releaseDocument = (d) => async ({ docId }) => {
+const releaseDocument = (d) => ({ docId }) => collabSteps(d).exclusive(docId, async () => {
   const s = collabSteps(d);
   const k = s.known.get(docId);
   if (!k) return { released: false, compacted: false };
@@ -267,6 +282,6 @@ const releaseDocument = (d) => async ({ docId }) => {
   }
   s.drop(docId);
   return { released: true, compacted, reason };
-};
+});
 
 module.exports = { collabSteps, syncDocument, applyUpdate, persistDocument, releaseDocument };

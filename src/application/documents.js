@@ -76,7 +76,7 @@ const getDocument = ({ documents }) => async ({ userId, docId }) => {
  * version, limits: the same answers as before); then the live text is flushed in, the revision is taken from it, the text is
  * replaced in the engine and written together with the merged ydoc, and every editor receives the replace.
  */
-const saveDocument = (d) => async ({ userId, docId, content, version }) => {
+const saveDocument = (d) => ({ userId, docId, content, version }) => collabSteps(d).exclusive(docId, async () => {
   const { documents, now, dispatch } = d;
   const steps = collabSteps(d);
   const state = await loadState(documents, docId);
@@ -99,7 +99,7 @@ const saveDocument = (d) => async ({ userId, docId, content, version }) => {
   dispatch(doc.pullEvents(), { saved });
   steps.releaseIfUnwatched(doc.id);
   return toDocument(saved);
-};
+});
 
 /** U5 DeleteDocument. Input { userId, docId }. Output nothing. */
 const deleteDocument = (d) => async ({ userId, docId }) => {

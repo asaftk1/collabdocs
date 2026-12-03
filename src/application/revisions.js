@@ -31,7 +31,7 @@ const getRevision = ({ documents, revisions }) => async ({ userId, docId, number
  * U13 RestoreRevision. Input { userId, docId, number, version }. Output the document DTO; conflict without `shared` (not counted, M1).
  * 2f-4 (P2-F1 D2, AC-F8): the restore is a transaction on the live document after a flush; `before_restore` holds the live text.
  */
-const restoreRevision = (d) => async ({ userId, docId, number, version }) => {
+const restoreRevision = (d) => ({ userId, docId, number, version }) => collabSteps(d).exclusive(docId, async () => {
   const { documents, revisions, now, dispatch } = d;
   const steps = collabSteps(d);
   const state = await loadState(documents, docId);
@@ -59,6 +59,6 @@ const restoreRevision = (d) => async ({ userId, docId, number, version }) => {
   dispatch(doc.pullEvents(), { saved });
   steps.releaseIfUnwatched(doc.id);
   return toDocument(saved);
-};
+});
 
 module.exports = { listRevisions, getRevision, restoreRevision };
