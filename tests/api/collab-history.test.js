@@ -54,9 +54,21 @@ test('a restore after live typing has that text in before_restore, and every edi
   const b = await openClient(app2, owner.cookie, doc.id);
   a.type(' EXTRA');
   assert.ok(await b.waitFor('bad edit EXTRA'));
-  await until(() => a.acks.length >= 2, 2000);
-  const version = (await call(owner, 'GET', d)).body.version;
-  const restored = await call(editor, 'POST', d + '/revisions/1/restore', { version }, app1);
+  // Restore right after the typing. If a persist tick lands between reading the version and the restore, the restore is a
+  // correct 409 and is retried with the new version; EXTRA is then already persisted, so the retried run no longer proves
+  // that UNPERSISTED typing reaches before_restore. That claim is proved deterministically by the unit test
+  // "U13: a restore after live typing records the live text as before_restore" (tests/unit/collab-usecases.test.js); this test
+  // proves the same on the real stack, and the path taken is printed.
+  let restored;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const version = (await call(owner, 'GET', d)).body.version;
+    restored = await call(editor, 'POST', d + '/revisions/1/restore', { version }, app1);
+    if (restored.status === 200) {
+      console.log('restore after live typing: ' + (attempt === 0 ? 'first attempt (the typing was unpersisted)' : 'retried after a persist tick (' + attempt + ' conflict(s))'));
+      break;
+    }
+    assert.equal(restored.status, 409, JSON.stringify(restored.body));
+  }
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.ok(await a.waitFor(live) && await b.waitFor(live), 'both replicas show the restored text');
   assert.ok(await until(() => b.events.some((e) => e.name === 'saved' && e.msg.restored === true && e.msg.hash === sha256(live)), 3000));
