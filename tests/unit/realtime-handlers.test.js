@@ -1,15 +1,14 @@
 // AC3 (P3-D4): the library-free real-time handlers (src/realtime/handlers.js) on the in-memory gateway and
-// storage, with no infrastructure. They keep the Phase 2 rules: the handshake order, the join acks, edit
+// storage, with no infrastructure. They keep the Phase 2 rules: the handshake order, the join acks, update
 // validation and relay (never touching storage), and the session sweep.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const Y = require('yjs');
 const { startApp, sha256 } = require('../fakes/test-app');
 
 const origin = 'http://localhost:3000';
 const request = (headers) => ({ headers: { host: 'localhost:3000', origin, ...headers } });
-const base = 'a'.repeat(64);
-const goodEdit = (docId) => ({ docId, base, from: 0, to: 0, text: 'x' });
 
 async function setup() {
   const app = await startApp();
@@ -128,7 +127,17 @@ test('join: a storage error at either call -> unavailable, logged as a storage e
   }
 });
 
-test('edit: relayed only from a joined connection, to the others in the document, never the sender; storage is never used', async () => {
+// 2f-5: the `edit` relay was removed; the same rules now hold for `update` (T-U2 in collab-handlers.test.js has the rest).
+const update = () => {
+  const doc = new Y.Doc();
+  let bytes;
+  doc.on('update', (u) => { bytes = u; });
+  doc.getText('t').insert(0, 'x');
+  return bytes;
+};
+const sync = (c, docId) => c.sync({ docId, sv: Y.encodeStateVector(new Y.Doc()) });
+
+test('update: relayed only from a joined connection, to the others in the document, never the sender; storage is never used', async () => {
   const { app, alice, newDoc, connect } = await setup();
   try {
     const docA = await newDoc(alice);
@@ -140,22 +149,21 @@ test('edit: relayed only from a joined connection, to the others in the document
     await sender.join({ docId: docA });
     await peer.join({ docId: docA });
     await elsewhere.join({ docId: docB });
+    await sync(sender, docA); // the open document is loaded from storage once
     const calls = countCalls(app.storage);
     app.storage.down = true; // a database outage must not stop live editing
-    assert.equal(outsider.edit(goodEdit(docA)), null, 'not joined');
-    const relay = sender.edit({ ...goodEdit(docA), extra: 'dropped' });
-    assert.deepEqual(relay, goodEdit(docA), 'only the five fields are relayed');
-    assert.deepEqual(peer.received, [{ event: 'edit', payload: goodEdit(docA) }]);
-    assert.deepEqual(sender.received, []);
-    assert.deepEqual(elsewhere.received, []);
-    assert.deepEqual(outsider.received, []);
+    assert.deepEqual(await outsider.update({ docId: docA, update: update() }), { error: 'not_found' }, 'not joined');
+    assert.deepEqual(await sender.update({ docId: docA, update: update(), extra: 'dropped' }), { ok: true });
+    assert.equal(peer.receivedUpdates.length, 1);
+    assert.deepEqual(Object.keys(peer.receivedUpdates[0].payload).sort(), ['docId', 'update'], 'only the two fields are relayed');
+    assert.deepEqual([sender.receivedUpdates.length, elsewhere.receivedUpdates.length, outsider.receivedUpdates.length], [0, 0, 0]);
     assert.equal(calls.n, 0);
   } finally {
     await app.close();
   }
 });
 
-test('edit validation: every malformed edit is dropped', async () => {
+test('update validation: a malformed update is dropped with an answer and relayed to nobody', async () => {
   const { app, alice, newDoc, connect } = await setup();
   try {
     const docId = await newDoc(alice);
@@ -163,23 +171,14 @@ test('edit validation: every malformed edit is dropped', async () => {
     const peer = await connect(alice);
     await sender.join({ docId });
     await peer.join({ docId });
-    const bad = [
-      null,
-      { ...goodEdit(docId), docId: 5 },
-      { ...goodEdit(docId), base: 'short' },
-      { ...goodEdit(docId), base: 'A'.repeat(64) },
-      { ...goodEdit(docId), base: undefined },
-      { ...goodEdit(docId), from: -1 },
-      { ...goodEdit(docId), from: 1.5 },
-      { ...goodEdit(docId), to: '3' },
-      { ...goodEdit(docId), from: 3, to: 2 },
-      { ...goodEdit(docId), text: 5 }
-    ];
+    await sync(sender, docId);
+    const bad = [null, { docId: 5, update: update() }, { docId, update: 'text' }, { docId, update: new Uint8Array([255, 255, 255]) }, { docId }];
     for (const msg of bad) {
-      assert.equal(sender.edit(msg), null, JSON.stringify(msg));
+      const answer = await sender.update(msg);
+      assert.ok(answer && answer.error, JSON.stringify(msg) + ' got ' + JSON.stringify(answer));
     }
-    assert.deepEqual(peer.received, []);
-    assert.ok(sender.edit({ ...goodEdit(docId), from: 2, to: 2 }), 'from === to is a valid insert');
+    assert.deepEqual(peer.receivedUpdates, []);
+    assert.deepEqual(await sender.update({ docId, update: update() }), { ok: true });
   } finally {
     await app.close();
   }

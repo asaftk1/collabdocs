@@ -99,13 +99,9 @@ input, select, textarea {
 label { font-weight: 600; font-size: var(--text-sm); }
 
 /* the editor */
-#content {
-  display: block; width: 100%; height: 65vh; min-height: 16rem; padding: var(--space-5) var(--space-6);
-  font: var(--text-md)/1.7 var(--font-sans); background: var(--color-surface); box-shadow: var(--shadow-1); resize: vertical; border-radius: var(--radius-md);
-  border-color: var(--color-border);
-}
-body:has(#content) h1 { font-size: var(--text-xl); margin-bottom: var(--space-3); }
-#content[readonly] { background: var(--color-readonly-bg); border-style: dashed; }
+#editor { display: block; width: 100%; }
+body:has(#editor) h1 { font-size: var(--text-xl); margin-bottom: var(--space-3); }
+#editor:has([aria-readonly="true"]) .cm-editor { background: var(--color-readonly-bg); border-style: dashed; }
 
 /* level / mode badge (only "View only" is set by the page today) */
 .badge, #mode:not(:empty) {
@@ -120,9 +116,9 @@ body:has(#content) h1 { font-size: var(--text-xl); margin-bottom: var(--space-3)
   border: 1px solid; border-left-width: 4px; border-radius: var(--radius-sm);
 }
 .banner > div { flex: 1 1 16rem; }
-.banner.draft { background: var(--color-info-bg); border-color: var(--color-info-border); }
-.banner.conflict, .banner.forbidden, .banner.gone { background: var(--color-error-bg); border-color: var(--color-error-border); }
-.banner.diverged, .banner.retrying { background: var(--color-neutral-bg); border-color: var(--color-neutral-border); font-size: var(--text-sm); }
+.banner.restored { background: var(--color-info-bg); border-color: var(--color-info-border); }
+.banner.forbidden, .banner.gone, .banner.too_large, .banner.compacted, .banner.frozen, .banner.bundle { background: var(--color-error-bg); border-color: var(--color-error-border); }
+.banner.localcopy, .banner.retrying { background: var(--color-neutral-bg); border-color: var(--color-neutral-border); font-size: var(--text-sm); }
 
 /* lists and tables */
 .list { list-style: none; margin: 0; padding: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
@@ -194,7 +190,7 @@ pre:empty { display: none; }
 @media (max-width: 480px) {
   body { padding: var(--space-4) var(--space-4) var(--space-5); }
   h1 { font-size: var(--text-xl); }
-  #content { height: 55vh; padding: var(--space-4); }
+  #editor .cm-editor .cm-content { padding: var(--space-4); }
   .topbar #links button { margin-left: 0; }
   .banner button, .form-row button { flex: 1 1 auto; }
 }

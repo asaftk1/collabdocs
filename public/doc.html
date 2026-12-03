@@ -11,55 +11,52 @@
   <p class="topbar"><a href="/">&larr; All documents</a> <span id="links"></span> <span id="mode"></span> <span id="save-status" class="muted" role="status"></span></p>
   <h1 id="title">Loading...</h1>
   <div id="banners"></div>
-  <textarea id="content" aria-label="Document text" disabled></textarea>
+  <div id="editor" aria-busy="true"></div>
   </main>
 
-  <!-- Phase 2b: Socket.IO client, served by the app's Socket.IO server. Without it the page works as in Phase 1. -->
+  <!-- Phase 2b: Socket.IO client, served by the app's Socket.IO server. -->
   <script src="/socket.io/socket.io.min.js"></script>
+  <!-- 2f-5 (P2-F1 part b): the vendored editor bundle (CodeMirror 6, Yjs, IndexedDB persistence); built by tools/editor-bundle, checked by a sha256 test. -->
+  <script src="/vendor/editor.bundle.js"></script>
   <script>
+    // 2f-5 (P2-F1): the page holds a Yjs document, kept in step with the server by `sync` and `update` messages. There is no
+    // autosave PUT and no 409 flow: concurrent edits merge. The text is also kept in IndexedDB (a local copy, P2-F1 b2).
     const id = new URLSearchParams(location.search).get('id');
     const titleEl = document.getElementById('title');
-    const contentEl = document.getElementById('content');
+    const editorEl = document.getElementById('editor');
     const bannersEl = document.getElementById('banners');
-    // Phase 4 (P4-D7c 7c-7, 7c-8): optional elements; the page must work without them (the test harness).
     const linksEl = document.getElementById('links');
     const modeEl = document.getElementById('mode');
-    // Save status (UI look side task, change (a)): it only shows text and never changes what the page does.
     const saveStatusEl = document.getElementById('save-status');
-    function showSaveStatus(text) {
-      if (saveStatusEl) saveStatusEl.textContent = text;
-    }
-    // Each tab has its own id and its own draft entry, so a tab only ever writes, overwrites or clears a draft
-    // that it wrote itself (a second tab can never erase this tab's unsent text).
-    const tabId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now();
-    const draftPrefix = 'collabdocs:draft:' + id + ':';
-    const draftKey = draftPrefix + tabId;
+    const CE = window.CollabEditor;               // the bundle; undefined when it failed to load
 
-    let version = null;          // the stored version this tab's text descends from
-    let lastSavedContent = '';   // stored content at that version, or null when only its hash is known
-    let saveTimer = null;
-    let inFlight = false;        // at most one PUT in flight per tab
-    let savePending = false;     // a save was requested while a PUT was in flight
-    let conflict = false;        // a 409 was received: autosave is stopped
-    let leaving = false;         // the page is being left on purpose (reload, login)
-    let retryCount = 0;          // P2-S3: consecutive failed saves (503 or network error)
-    let readOnly = false;        // Phase 4: a Viewer (R9), or editing ended by a 403 / 404 on save (R7, R8)
-    const banners = {};
+    // P2-F1 b3 / PL-6: how long "Saving..." may last while connected before the page says "Not saved". Decided by the architect.
+    const SAVE_TIMEOUT_MS = 10000;
+    const SYNC_TIMEOUT_MS = 5000;
+    const LOCAL_OPEN_MS = 3000;                   // IndexedDB that does not open in time is treated as unavailable
 
-    // ----- Phase 2b real-time state (P2-D3b, rules R1-R6) -----
-    let localDirty = false;      // set ONLY by local input; cleared by an own 200 with no input since
-    let inputSeq = 0;            // counts local input events
-    let diverged = false;        // R3: a remote edit could not be applied while this tab had unsaved input
-    let lineage = new Set();     // R6: text hashes held since the last own input or own save
-    let shadow = '';             // the text peers were last told about (base of the next outgoing delta)
+    let me = null;                // { id, email } from GET /api/auth/me
+    let ydoc = null;
+    let ytext = null;
+    let persistence = null;       // the IndexedDB copy, or null
+    let editor = null;
+    let level = null;             // owner | editor | viewer, from access/me (R9)
+    let stopped = false;          // editing ended for good on this page (R7, R8, too_large, compacted, frozen)
+    let hadLocalState = false;    // the local copy held text when the page opened
     let socket = null;
     let joined = false;
-    let sendTimer = null;
-    let remoteSeq = 0;           // counts applied remote deltas
-    let resyncInFlight = false;
-    let resyncCooling = false;
-    let resyncWanted = false;
+    let synced = false;           // this connection has synced
+    let everSynced = false;       // some connection of this page load has synced
+    let syncing = false;
+    let syncAgain = false;
+    let pending = 0;              // updates sent and not yet acknowledged
+    let unsynced = false;         // local changes the server has not acknowledged (also kept in the local copy)
+    let needsSave = false;        // local changes with no covering `saved` event yet
+    let notSaved = false;         // the save timeout ran out
+    let saveTimer = null;
+    let leaving = false;          // the page is going away on purpose (reload, login): no prompt, no reconnect
     let reconnects = 0;
+    const banners = {};
 
     // ----- SHA-256 of the UTF-8 text, hex (the same function as node:crypto on the server) -----
     // Synchronous on purpose: R1 and R6 compare hashes at the moment an event arrives.
@@ -108,65 +105,7 @@
       return h.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
     }
 
-    // ----- draft backup in localStorage (every access is guarded: the page works without storage) -----
-    // All drafts stored for this document, by any tab: [{ key, content, baseVersion, savedAt, tabId }].
-    function allDrafts() {
-      const found = [];
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && key.startsWith(draftPrefix)) {
-            try {
-              found.push({ key, ...JSON.parse(localStorage.getItem(key)) });
-            } catch (err) {
-              found.push({ key }); // unreadable entry: it is cleaned up on the next page load
-            }
-          }
-        }
-      } catch (err) {
-        // no storage
-      }
-      return found;
-    }
-
-    // Returns false when the draft could not be stored (no storage).
-    function writeDraft(content) {
-      try {
-        localStorage.setItem(draftKey, JSON.stringify({
-          content, baseVersion: version, savedAt: new Date().toISOString(), tabId, aliveAt: Date.now()
-        }));
-        return true;
-      } catch (err) {
-        return false; // no storage: no draft backup
-      }
-    }
-
-    // An open tab refreshes aliveAt on its own draft every 5 s, so another tab can tell a live tab's
-    // unsaved text (never offered, never removed) from a draft left by a closed tab.
-    const draftAliveMs = 15000;
-    function keepDraftAlive() {
-      try {
-        const raw = localStorage.getItem(draftKey);
-        if (raw) {
-          localStorage.setItem(draftKey, JSON.stringify({ ...JSON.parse(raw), aliveAt: Date.now() }));
-        }
-      } catch (err) {
-        // no storage
-      }
-      setTimeout(keepDraftAlive, 5000);
-    }
-
-    function removeKey(key) {
-      try {
-        localStorage.removeItem(key);
-      } catch (err) {
-        // ignore
-      }
-    }
-
-    function clearOwnDraft() {
-      removeKey(draftKey);
-    }
+    const bytes = (x) => new Uint8Array(x);
 
     // ----- banners -----
     function removeBanner(kind) {
@@ -196,163 +135,122 @@
       banners[kind] = box;
     }
 
-    // ----- R6 lineage -----
-    function resetLineage(text) {
-      lineage = new Set([sha256Hex(text)]);
+    // ----- save status (PL-6): "Saved" only for a `saved` event that covers the page's own text -----
+    function connected() {
+      return !!(socket && socket.connected && joined && synced);
     }
 
-    function addLineage(hash) {
-      lineage.add(hash);
-      if (lineage.size > 256) {
-        lineage.delete(lineage.values().next().value);
-      }
+    function renderStatus() {
+      if (!saveStatusEl || !ytext) return;
+      let text = '';
+      if (stopped) text = needsSave || unsynced ? 'Not saved' : '';
+      else if (!everSynced && !hadLocalState) text = '';
+      else if (!connected()) text = needsSave || unsynced ? (persistence ? 'Offline: kept in this browser' : 'Offline: not kept') : 'Offline';
+      else if (needsSave) text = notSaved ? 'Not saved' : 'Saving...';
+      else text = 'Saved';
+      saveStatusEl.textContent = text;
     }
 
-    // The text now equals the stored text at `doc.version` (page load, or an R2 resync).
-    function takeServerText(doc) {
-      contentEl.value = doc.content;
-      version = doc.version;
-      lastSavedContent = doc.content;
-      shadow = doc.content;
-      localDirty = false;
-      diverged = false;
-      removeBanner('diverged');
-      resetLineage(doc.content);
-    }
-
-    // ----- saving -----
-    function dirty() {
-      return localDirty && contentEl.value !== lastSavedContent;
-    }
-
-    function scheduleSave() {
+    function armSaveTimer() {
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => save(false), 1000);
-    }
-
-    function showConflict() {
-      conflict = true;
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      removeBanner('retrying');
-      removeBanner('diverged');
-      showSaveStatus('Not saved');
-      showBanner(
-        'conflict',
-        'This document was changed by someone else. Your text is not saved.',
-        [['Copy my text', copyText], ['Reload (discard mine)', reloadDiscardingMine]]
-      );
-    }
-
-    // P2-S3: a 503 or a network error is shown as a quiet status and the save is retried with jittered
-    // backoff (same version, current text). It is never treated as a logout; the draft keeps the text.
-    function scheduleRetry() {
-      const base = Math.min(1000 * 2 ** retryCount, 30000);
-      retryCount++;
-      showSaveStatus('Not saved');
-      showBanner('retrying', 'Storage unavailable, retrying. Your text is kept in this browser.', [], 'status');
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => save(false), Math.round(base * (0.8 + Math.random() * 0.4)));
-    }
-
-    async function save(keepalive) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      if (conflict || version === null || readOnly) {
-        return;
-      }
-      if (inFlight && !keepalive) {
-        savePending = true; // the next save waits for the response, then uses the new version
-        return;
-      }
-      const content = contentEl.value;
-      if (!localDirty) {
-        return;
-      }
-      if (content === lastSavedContent) {
-        // Typed and undone before the save: the text is the stored text at `version` again.
-        localDirty = false;
-        resetLineage(content);
-        clearOwnDraft();
-        showSaveStatus('Saved');
-        return;
-      }
-      writeDraft(content);
-      showSaveStatus('Saving...');
-      const seq = inputSeq;
-      inFlight = true;
-      savePending = false;
-      try {
-        const res = await fetch('/api/docs/' + id, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content, version }),
-          keepalive: !!keepalive
-        });
-        inFlight = false;
-        if (res.ok) {
-          const doc = await res.json();
-          // The sent text is now the stored text at doc.version: the base is known exactly again,
-          // so the diverged state ends here (and on a GET that replaces the text, nowhere else).
-          version = doc.version;
-          lastSavedContent = content;
-          diverged = false;
-          removeBanner('diverged');
-          resetLineage(content);
-          if (inputSeq === seq || contentEl.value === content) {
-            localDirty = false; // nothing new since the PUT, or the new input was undone
-          }
-          retryCount = 0;
-          removeBanner('retrying');
-          showSaveStatus(dirty() ? 'Saving...' : 'Saved');
-          if (contentEl.value === content) {
-            clearOwnDraft(); // R4: removed only when the saved text is the current text
-          }
-          if (savePending && dirty()) {
-            await save(false);
-          }
-        } else if (res.status === 409) {
-          showConflict();
-        } else if (res.status === 401) {
-          goToLogin();
-        } else if (res.status === 403) {
-          stopEditing('forbidden', 'You can no longer edit this document. Your text is still shown, so you can copy it.'); // R7
-        } else if (res.status === 404) {
-          stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.'); // R8
-        } else if (res.status === 503) {
-          if (!keepalive) scheduleRetry();
-        } else {
-          // Other failures (400, 404, 413): report, no retry. The draft stays.
-          showSaveStatus('Not saved');
-          alert('Save failed (' + res.status + ')');
+      saveTimer = setTimeout(() => {
+        if (needsSave && connected()) {
+          notSaved = true;
+          renderStatus();
         }
+      }, SAVE_TIMEOUT_MS);
+    }
+
+    function setUnsynced(on) {
+      unsynced = on;
+      if (persistence) persistence.set('unsynced', on).catch(() => {});
+    }
+
+    // ----- mode: read-only for a Viewer, before the first sync, and after editing ended -----
+    function applyMode() {
+      const ro = stopped || level === 'viewer' || (!everSynced && !hadLocalState);
+      if (editor) editor.setReadOnly(ro);
+      if (modeEl) modeEl.textContent = level === 'viewer' ? 'View only' : '';
+      renderStatus();
+    }
+
+    // Editing ended on this page for good (R7 forbidden, R8 gone, too_large, compacted, frozen): the text stays on
+    // screen so it can be copied. `discard` also deletes the local copy so the text does not come back after a reload.
+    function stopEditing(kind, message, options) {
+      const opts = options || {};
+      stopped = true;
+      clearTimeout(saveTimer);
+      removeBanner('retrying');
+      const buttons = [['Copy my text', copyText]];
+      if (opts.reload) buttons.push(['Reload (discard mine)', reloadDiscardingMine]);
+      showBanner(kind, message, buttons);
+      applyMode();
+      if (opts.discard) discardLocalCopy();
+    }
+
+    async function copyText() {
+      const text = ytext ? ytext.toString() : '';
+      try {
+        await navigator.clipboard.writeText(text);
       } catch (err) {
-        inFlight = false;
-        console.error(err);
-        if (!keepalive) scheduleRetry();
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('aria-label', 'Document text to copy');
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
       }
     }
 
-    // ----- Phase 4: access level (R7, R8, R9) -----
-    // R7 / R8: saving is refused for good; autosave stops, the text stays on screen (and in the draft).
-    function stopEditing(kind, message) {
-      setReadOnly(true);
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      removeBanner('retrying');
-      showSaveStatus('Not saved');
-      showBanner(kind, message, [['Copy my text', copyText]]);
+    async function reloadDiscardingMine() {
+      await discardLocalCopy();
+      leaving = true;
+      location.reload();
     }
 
-    function setReadOnly(on) {
-      readOnly = on;
-      contentEl.readOnly = on;
-      if (modeEl) modeEl.textContent = on ? 'View only' : '';
+    // The local copy of this document (and its sync flags) is deleted; the page keeps showing its text but stops writing it.
+    async function discardLocalCopy() {
+      const p = persistence;
+      persistence = null;
+      if (p) {
+        try {
+          await p.clearData();
+        } catch (err) {
+          // nothing more to do: the copy could not be removed
+        }
+      }
     }
 
-    // R9: the caller's level, asked on load (before joining) and after a server-initiated disconnect only
-    // (P4-D7d 7d-7). A Viewer's page is read-only with no autosave; remote edits still apply (R1). If the
-    // question fails (503, network), the page keeps its current mode (P2-D3c); a 401 goes to login.
+    // ----- the local copy (IndexedDB, P2-F1 b2): one copy per user and document -----
+    const copyName = (userId, docId) => 'collabdocs:' + userId + ':' + docId;
+
+    // A copy that belongs to another user is deleted before any document opens (never shown, never synced).
+    async function purgeOtherUsersCopies(userId) {
+      if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return;
+      const mine = 'collabdocs:' + userId + ':';
+      const list = await indexedDB.databases();
+      list.forEach((db) => {
+        if (db.name && db.name.startsWith('collabdocs:') && !db.name.startsWith(mine)) indexedDB.deleteDatabase(db.name);
+      });
+    }
+
+    // `persistence` is set before the stored updates load: they are applied with the persistence as their origin, and the
+    // update handler must not take them for new local changes.
+    async function openLocalCopy() {
+      if (!me || typeof indexedDB === 'undefined') return;
+      try {
+        persistence = new CE.IndexeddbPersistence(copyName(me.id, id), ydoc);
+        await Promise.race([persistence.whenSynced, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), LOCAL_OPEN_MS))]);
+        unsynced = (await persistence.get('unsynced')) === true;
+      } catch (err) {
+        const p = persistence;
+        persistence = null;
+        if (p) p.destroy().catch(() => {});
+      }
+    }
+
+    // ----- access level (R7, R8, R9) -----
     async function refreshMode() {
       let res;
       try {
@@ -364,11 +262,19 @@
         goToLogin();
         return;
       }
+      if (res.status === 404) {
+        stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.', { discard: true }); // R8
+        return;
+      }
       if (!res.ok) {
         return;
       }
       const body = await res.json();
-      setReadOnly(body.level === 'viewer');
+      level = body.level;
+      if (level === 'viewer' && (needsSave || unsynced)) {
+        stopEditing('forbidden', 'You can no longer edit this document. Your text is still shown, so you can copy it.'); // R7
+      }
+      applyMode();
       if (linksEl) {
         linksEl.textContent = '';
         const add = (href, text) => {
@@ -391,8 +297,7 @@
       }
     }
 
-    // Delete side task (DEL-1): owner only (the button above), after a confirm; uses C4 as it is.
-    // Other open pages are disconnected by the server and see R8 ("gone") on their next save.
+    // Delete (DEL-1): owner only, after a confirm; uses C4 as it is. The local copy is deleted with the document.
     async function deleteDocument() {
       if (!confirm('Delete "' + titleEl.textContent + '" for everyone? This cannot be undone.')) {
         return;
@@ -406,214 +311,205 @@
       }
       if (res.status === 204) {
         clearTimeout(saveTimer);
-        saveTimer = null;
-        clearOwnDraft();
+        await discardLocalCopy();
         leaving = true; // no "leave site?" prompt and no reconnect for a page that is going away
         location.href = '/';
       } else if (res.status === 401) {
         goToLogin();
       } else if (res.status === 404) {
-        stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.'); // R8
+        stopEditing('gone', 'This document is no longer available to you. Your text is still shown, so you can copy it.', { discard: true }); // R8
       } else {
         alert('Delete failed (' + res.status + ')');
       }
     }
 
-    async function copyText() {
-      const text = contentEl.value;
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch (err) {
-        contentEl.select();
-        document.execCommand('copy');
-      }
-    }
-
-    // The session is gone. The unsent text is already in the draft (R4: written on every input), so
-    // leaving for the login page loses nothing; the draft is offered again on return.
+    // The session is gone. The unsent text is in the local copy, so leaving loses nothing; the copy is kept for the same user.
     function goToLogin() {
       if (leaving) {
         return;
       }
-      // No "leave site?" prompt when the draft keeps the text; without storage the browser still asks.
-      leaving = !dirty() || writeDraft(contentEl.value);
+      leaving = true;
       if (socket) {
         socket.disconnect();
       }
       location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
     }
 
-    function reloadDiscardingMine() {
-      clearOwnDraft();
-      leaving = true; // no "leave site?" prompt for this deliberate reload
-      location.reload();
+    // ----- real-time: sending local updates, handling the answers -----
+    function onLocalUpdate(update) {
+      if (stopped) return;
+      setUnsynced(true);
+      needsSave = true;
+      notSaved = false;
+      armSaveTimer();
+      renderStatus();
+      if (joined && synced) sendUpdate(update); // otherwise the next sync sends what the server lacks
     }
 
-    // ----- real-time: outgoing deltas (throttled to one per 100 ms) -----
-    // A delta replaces shadow[from, to) with text; base is the hash of the whole shadow before it.
-    function diff(before, after) {
-      let start = 0;
-      const max = Math.min(before.length, after.length);
-      while (start < max && before[start] === after[start]) start++;
-      let end = 0;
-      while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-      // Never cut a surrogate pair (an emoji is two UTF-16 units): a lone half does not survive the
-      // cross-replica encoding. Move the cut points outward to whole characters.
-      const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
-      const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
-      if (start > 0 && isHigh(before.charCodeAt(start - 1))) start--;
-      if (end > 0 && isLow(before.charCodeAt(before.length - end))) end--;
-      return { from: start, to: before.length - end, text: after.slice(start, after.length - end) };
+    function sendUpdate(update) {
+      pending++;
+      socket.emit('update', { docId: id, update }, (ack) => {
+        pending--;
+        onUpdateAck(ack);
+      });
     }
 
-    function scheduleSend() {
-      if (!joined || sendTimer !== null) {
+    function onUpdateAck(ack) {
+      if (ack && ack.ok) {
+        if (pending === 0 && !stopped) setUnsynced(false);
         return;
       }
-      sendTimer = setTimeout(sendDelta, 100);
+      const error = ack && ack.error;
+      if (error === 'forbidden') {
+        stopEditing('forbidden', 'You can no longer edit this document. Your text is still shown, so you can copy it.'); // R7
+        refreshMode();
+      } else if (error === 'too_large') {
+        // The server refused the update before applying it. The text is kept on screen to copy; the local copy is deleted so
+        // the rejected text does not come back after a reload (AC-F20).
+        stopEditing('too_large', 'This text is too large to save, so it was not sent. Your text is still shown, so you can copy it, then reload.', { discard: true, reload: true });
+      } else if (error === 'frozen') {
+        stopEditing('frozen', 'This document has reached its size limit and is frozen. Your text is still shown, so you can copy it.');
+      } else if (error === 'not_found' || error === 'busy') {
+        showBanner('retrying', error === 'busy' ? 'The server is busy, retrying. Your text is kept.' : 'Reconnecting. Your text is kept.', [], 'status');
+        scheduleSync(backoff(reconnects++)); // sync sends what the server lacks
+      } else {
+        console.error('update refused', error);
+        notSaved = true;
+        renderStatus();
+      }
     }
 
-    function sendDelta() {
-      sendTimer = null;
-      if (!joined || conflict) {
-        return;
-      }
-      const text = contentEl.value;
-      if (text === shadow) {
-        return;
-      }
-      const d = diff(shadow, text);
-      socket.emit('edit', { docId: id, base: sha256Hex(shadow), from: d.from, to: d.to, text: d.text });
-      shadow = text;
+    // ----- real-time: sync, the lineage (generation), reset -----
+    const backoff = (n) => Math.round(Math.min(1000 * 2 ** n, 15000) * (0.5 + Math.random()));
+
+    function scheduleSync(ms) {
+      setTimeout(() => { if (socket && socket.connected && joined) startSync(); }, ms);
     }
 
-    // ----- real-time: incoming deltas (R1-R3) -----
-    function onRemoteEdit(msg) {
-      if (!msg || msg.docId !== id || version === null || conflict) {
+    function startSync() {
+      if (syncing) {
+        syncAgain = true;
         return;
       }
-      if (diverged && !localDirty) {
-        requestResync(); // clean again (input undone): R2 allows a GET, and a GET ends the divergence
-        return;
-      }
-      if (localDirty || diverged) {
-        // R1 does not apply to a tab with unsaved input; R3: the texts have diverged. Each tab keeps
-        // its text and its autosave; the conditional PUT decides (R5).
-        if (!diverged) {
-          diverged = true;
-          showBanner('diverged', 'Edited in another tab; checked on save.', [], 'status');
+      syncing = true;
+      syncAgain = false;
+      socket.timeout(SYNC_TIMEOUT_MS).emit('sync', { docId: id, sv: Y().encodeStateVector(ydoc) }, (err, ack) => {
+        syncing = false;
+        if (err) {
+          scheduleSync(backoff(reconnects++));
+        } else {
+          onSyncAck(ack);
+        }
+        if (syncAgain) startSync();
+      });
+    }
+
+    const Y = () => CE.Y;
+
+    async function onSyncAck(ack) {
+      if (!ack || ack.error) {
+        const error = ack && ack.error;
+        if (error === 'not_found') {
+          refreshMode(); // the document is gone or not ours any more: access/me decides
+        } else {
+          showBanner('retrying', 'The server is busy, retrying. Your text is kept.', [], 'status');
+          scheduleSync(backoff(reconnects++));
         }
         return;
       }
-      const text = contentEl.value;
-      if (msg.base !== sha256Hex(text) || msg.to > text.length) {
-        requestResync(); // R3 for a clean tab: resync by GET (R2)
-        return;
+      removeBanner('retrying');
+      reconnects = 0;
+      if (!(await checkGeneration(ack.generation))) return;
+      Y().applyUpdate(ydoc, bytes(ack.update), 'remote');
+      // What the server lacks (a delete set is always included, so a document with deletions is never "empty"). A Viewer
+      // sends nothing: the server would refuse it, and the page would then wrongly say the user lost the right to edit.
+      const lacking = Y().encodeStateAsUpdate(ydoc, bytes(ack.stateVector));
+      if (lacking.length > 2 && level !== 'viewer') sendUpdate(lacking);
+      synced = true;
+      everSynced = true;
+      if (ack.frozen) {
+        stopEditing('frozen', 'This document has reached its size limit and is frozen. Your text is still shown, so you can copy it.');
       }
-      // R1: clean tab, matching base.
-      const next = text.slice(0, msg.from) + msg.text + text.slice(msg.to);
-      const start = contentEl.selectionStart;
-      const end = contentEl.selectionEnd;
-      contentEl.value = next;
-      if (typeof contentEl.setSelectionRange === 'function' && typeof start === 'number') {
-        const move = (pos) => (pos <= msg.from ? pos : pos >= msg.to ? pos + msg.text.length - (msg.to - msg.from) : msg.from + msg.text.length);
-        contentEl.setSelectionRange(move(start), move(end));
-      }
-      shadow = next;
-      remoteSeq++;
-      addLineage(sha256Hex(next));
+      editorEl.setAttribute('aria-busy', 'false');
+      applyMode();
+      if (needsSave) armSaveTimer();
     }
 
-    // R6: adopt a stored version only if this tab is clean, not diverged, and its text is exactly the
-    // stored text at that version plus remote deltas applied on matching bases.
-    // R6b (P4-D4 4c, amended by P4-D7d 7d-6): a restore sends no deltas, so a clean tab re-reads the document
-    // when "saved" says restored: true. A PUT's "saved" (no flag) keeps R6 exactly as in Phase 2.
+    // P2-F3 item 5: the document was compacted while this copy was away (or a reset arrived). Nothing unsent: the copy
+    // is dropped and the page reloads. Unsent text: editing stops and the text stays here to be copied.
+    // Returns false when the page stops here.
+    async function checkGeneration(generation) {
+      if (typeof generation !== 'number') return true;
+      let known = null;
+      if (persistence) {
+        try {
+          known = await persistence.get('generation');
+        } catch (err) {
+          known = null;
+        }
+      }
+      if (known === null || known === undefined || known === generation) {
+        if (persistence && known !== generation) persistence.set('generation', generation).catch(() => {});
+        return true;
+      }
+      if (!unsynced && !needsSave) {
+        await discardLocalCopy();
+        leaving = true;
+        location.reload();
+        return false;
+      }
+      stopEditing('compacted', 'This document was compacted while you were offline. Your unsent text is kept here: copy it, then reload.', { reload: true });
+      return false;
+    }
+
+    function onReset(msg) {
+      if (!msg || msg.docId !== id || stopped) return;
+      checkGeneration(msg.generation).then((ok) => { if (ok) startSync(); });
+    }
+
+    // ----- real-time: saved events (PL-6) -----
     function onSaved(msg) {
-      if (msg && msg.docId === id && msg.restored === true) {
-        requestResync(); // R2 decides: only a clean tab is re-read
-        return;
+      if (!msg || msg.docId !== id || !ytext) return;
+      if (msg.restored === true) {
+        showBanner('restored', 'This document was restored from an earlier version.', [['Dismiss', () => removeBanner('restored')]], 'status');
       }
-      if (!msg || msg.docId !== id || conflict || localDirty || diverged || !lineage.has(msg.hash)) {
-        return;
+      if (needsSave && msg.hash === sha256Hex(ytext.toString())) {
+        needsSave = false;
+        notSaved = false;
+        clearTimeout(saveTimer);
+        renderStatus();
       }
-      version = msg.version;
-      lastSavedContent = msg.hash === sha256Hex(contentEl.value) ? contentEl.value : null;
-      resetLineage(contentEl.value);
-    }
-
-    // R2: a GET may replace the text only of a clean tab. At most one resync per second.
-    function requestResync() {
-      if (localDirty || conflict) {
-        return;
-      }
-      if (resyncInFlight || resyncCooling) {
-        resyncWanted = true;
-        return;
-      }
-      resync();
-    }
-
-    async function resync() {
-      resyncInFlight = true;
-      resyncWanted = false;
-      resyncCooling = true;
-      setTimeout(() => {
-        resyncCooling = false;
-        if (resyncWanted) requestResync();
-      }, 1000);
-      const seqAtStart = inputSeq;
-      const remoteAtStart = remoteSeq;
-      let res;
-      try {
-        res = await fetch('/api/docs/' + id);
-      } catch (err) {
-        resyncInFlight = false;
-        return;
-      }
-      resyncInFlight = false;
-      if (res.status === 401) {
-        goToLogin();
-        return;
-      }
-      if (!res.ok) {
-        return;
-      }
-      const doc = await res.json();
-      if (localDirty || conflict || inputSeq !== seqAtStart || remoteSeq !== remoteAtStart || doc.version < version) {
-        return; // never replace text that changed while the GET was out, nor go back to an older version
-      }
-      takeServerText(doc);
     }
 
     // ----- real-time: connection (P2-D3c) -----
-    const backoff = (n) => Math.round(Math.min(1000 * 2 ** n, 15000) * (0.5 + Math.random()));
-
     function join() {
       socket.emit('join', { docId: id }, (ack) => {
         if (ack && ack.ok) {
           joined = true;
-          reconnects = 0;
-          requestResync(); // catch up on anything missed before (re)joining; only if clean
-          if (contentEl.value !== shadow) scheduleSend();
+          startSync();
         } else if (ack && ack.error === 'unavailable') {
           setTimeout(() => { if (socket.connected) join(); }, backoff(reconnects++));
+        } else {
+          refreshMode(); // "not_found": gone, or no longer a member (R8)
         }
-        // "not_found": no real-time for this page; saving works as before.
       });
     }
 
     function connectRealtime() {
       if (typeof io !== 'function') {
-        return; // the Socket.IO client did not load: the page works without real-time
+        return; // the Socket.IO client did not load: the page keeps its local copy and works offline
       }
       socket = io({ transports: ['websocket'], reconnectionDelay: 1000, reconnectionDelayMax: 10000, randomizationFactor: 0.5 });
       socket.on('connect', join);
       socket.on('disconnect', (reason) => {
-        joined = false; // the client reconnects by itself (with jittered backoff), then joins again
+        joined = false; // the client reconnects by itself, then joins and syncs again
+        synced = false;
+        pending = 0;
+        renderStatus();
         if (reason === 'io server disconnect' && !leaving) {
-          // Closed by the server (logout of this session, or an access change, P4-D7c 7c-6): not retried by
-          // the client itself. One reconnect tells the page whether the session is gone ("unauthorized" ->
-          // login page); join decides access again. R9: the level may have changed, so ask it again.
+          // Closed by the server (logout of this session, or an access change): not retried by the client itself. One
+          // reconnect tells the page whether the session is gone ("unauthorized" -> login page); join decides access
+          // again. R9: the level may have changed, so ask it again.
           refreshMode();
           setTimeout(() => socket.connect(), backoff(reconnects++));
         }
@@ -621,95 +517,23 @@
       socket.on('connect_error', (err) => {
         const code = err && err.data && err.data.code;
         if (code === 'unauthorized') {
-          // Also used for an Origin mismatch (for example a proxy that rewrites Host): only a session
-          // that is really gone sends the user to login, otherwise the page works without real-time.
+          // Also used for an Origin mismatch: only a session that is really gone sends the user to login.
           fetch('/api/auth/me').then((res) => { if (res.status === 401) goToLogin(); }, () => {});
         } else if (code === 'unavailable') {
-          // A rejected handshake is not retried by the client itself.
           setTimeout(() => socket.connect(), backoff(reconnects++));
         }
       });
-      socket.on('edit', onRemoteEdit);
-      socket.on('saved', onSaved);
-    }
-
-    // ----- draft offered on page load -----
-    function offerDraft(doc) {
-      const differing = [];
-      allDrafts().forEach((d) => {
-        if (d.tabId !== tabId && typeof d.aliveAt === 'number' && Date.now() - d.aliveAt < draftAliveMs) {
-          return; // another tab that is still open: its unsaved text is not ours to offer or remove
-        }
-        if (typeof d.content !== 'string' || d.content === doc.content) {
-          removeKey(d.key); // unreadable, or already saved on the server: nothing to offer
-        } else {
-          differing.push(d);
-        }
+      socket.on('update', (msg) => {
+        if (msg && msg.docId === id && ydoc) Y().applyUpdate(ydoc, bytes(msg.update), 'remote');
       });
-      if (differing.length === 0) {
-        return;
-      }
-      differing.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
-      const draft = differing[0]; // the newest one is offered
-      const changed = draft.baseVersion !== doc.version;
-      showBanner(
-        'draft',
-        'An unsaved draft from an earlier visit was found.' +
-          (changed ? ' The document has changed since that draft was written.' : ''),
-        [
-          ['Restore my unsaved draft', () => {
-            contentEl.value = draft.content;
-            differing.forEach((d) => removeKey(d.key));
-            removeBanner('draft');
-            localInput(); // an ordinary local edit: kept as this tab's draft, saved with the current version
-          }],
-          ['Discard draft', () => {
-            differing.forEach((d) => removeKey(d.key));
-            removeBanner('draft');
-          }]
-        ]
-      );
+      socket.on('saved', onSaved);
+      socket.on('reset', onReset);
     }
 
-    // Every local change of the text (typing, or restoring a draft).
-    function localInput() {
-      if (readOnly) {
-        return; // R7-R9: a read-only page never saves (the textarea is read-only too)
-      }
-      inputSeq++;
-      localDirty = true;
-      lineage = new Set();
-      writeDraft(contentEl.value); // R4: the draft is written on every input
-      if (!conflict) {
-        scheduleSave();
-        scheduleSend();
-        showSaveStatus('Saving...');
-      }
-    }
-
-    contentEl.addEventListener('input', localInput);
-
-    // The page is really going away (closed, reloaded, navigated): its draft is no longer a live tab's,
-    // so the next visit offers it.
-    window.addEventListener('pagehide', () => {
-      try {
-        const raw = localStorage.getItem(draftKey);
-        if (raw) {
-          localStorage.setItem(draftKey, JSON.stringify({ ...JSON.parse(raw), aliveAt: 0 }));
-        }
-      } catch (err) {
-        // no storage
-      }
-    });
-
+    // Closing a tab that holds text no copy protects (no IndexedDB) and the server has not acknowledged asks first.
     window.addEventListener('beforeunload', (event) => {
-      if (leaving) {
-        return;
-      }
-      if (dirty() || conflict) {
-        if (!conflict) {
-          save(true); // best effort; the answer cannot be seen, the draft covers a failure
-        }
+      if (leaving || stopped) return;
+      if (unsynced && !persistence) {
         event.preventDefault();
         event.returnValue = '';
       }
@@ -738,11 +562,43 @@
       const doc = await res.json();
       titleEl.textContent = doc.title;
       document.title = doc.title + ' - CollabDocs';
-      takeServerText(doc);
-      contentEl.disabled = false;
-      offerDraft(doc);
-      keepDraftAlive();
-      await refreshMode(); // R9: on load, before joining (after the Phase 2 load steps, which keep their order)
+      if (!CE) {
+        showBanner('bundle', 'The editor could not be loaded.', [['Reload', () => { leaving = true; location.reload(); }]]);
+        return;
+      }
+      try {
+        const meRes = await fetch('/api/auth/me');
+        if (meRes.status === 401) {
+          goToLogin();
+          return;
+        }
+        if (meRes.ok) me = await meRes.json();
+      } catch (err) {
+        me = null;
+      }
+      if (me) {
+        try {
+          await purgeOtherUsersCopies(me.id);
+        } catch (err) {
+          // a copy that cannot be listed cannot be opened by this user's key either
+        }
+      }
+      ydoc = new (Y().Doc)();
+      ytext = ydoc.getText('t');
+      // A change made on this page (origin not 'remote' and not the local copy) is sent; the local copy loads itself.
+      ydoc.on('update', (update, origin) => {
+        if (origin === 'remote' || (persistence && origin === persistence)) return;
+        onLocalUpdate(update);
+      });
+      await openLocalCopy();
+      if (!persistence) {
+        showBanner('localcopy', 'Not kept in this browser: unsent text would be lost if this page closes.', [], 'status');
+      }
+      hadLocalState = ytext.length > 0;
+      editor = CE.mount({ parent: editorEl, ytext, label: 'Document text', readOnly: true });
+      if (hadLocalState) editorEl.setAttribute('aria-busy', 'false');
+      applyMode();
+      await refreshMode(); // R9: on load, before joining
       connectRealtime();
     })();
   </script>

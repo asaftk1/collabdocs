@@ -56,18 +56,28 @@ Status colour meaning: **error** = your text or your rights are at risk (conflic
   is the only border.
 - **Banners** (`div.banner.<kind>`, created by `doc.html`): left accent bar, status colours from section 2,
   text first, buttons after (full width on phones). `role="alert"` for anything the user must act on,
-  `role="status"` for quiet notices. Kind -> role -> colour: conflict, forbidden (R7), gone (R8) -> alert ->
-  error; draft -> alert -> info; diverged, retrying -> status -> neutral.
+  `role="status"` for quiet notices. Kind -> role -> colour: forbidden (R7), gone (R8), too_large, compacted,
+  frozen, bundle -> alert -> error; restored -> status -> info; localcopy, retrying -> status -> neutral.
+  (2f-5: `conflict`, `draft` and `diverged` no longer exist; the editor merges concurrent edits.)
 - **Status line** (`#message` on share, history, sign-in): `role="status"` (sign-in: `role="alert"`, always
   an error). The page script sets class `error` or `success` through `say(text, kind)`; a neutral notice
   has no class. Never colour a message by its text.
 - **Level / mode badge** (`.badge`, and `#mode` when not empty): pill, neutral colours, text always present
   ("View only"); colour never carries the meaning alone. Owner/Editor badges in the list wait for an API
   field (Phase 5 candidate).
-- **Read-only editor** (`#content[readonly]`): muted background and dashed border, plus the "View only" badge.
-- **Save status** (`#save-status` in the `doc.html` top bar, muted, `role="status"`): "Saving..." on input
-  and while a PUT is out, "Saved" after the 200 of the current text, "Not saved" on 409, 403, 404, 503 or a
-  network error. It only shows text; it never changes what the page does.
+- **The editor** (`#editor`, 2f-5): a CodeMirror 6 editor mounted by the vendored bundle (rule 3, exception). It has the
+  accessible name "Document text", no Tab binding (Tab leaves the editor, WCAG 2.1.2), the focus ring of section 5
+  (`--color-focus`, 3 px, offset 2 px), line wrapping (no sideways scroll at 360 px) and no colour literal: the glue's theme
+  uses only the tokens. `aria-busy="true"` shows until the first sync (or until a local copy is shown).
+- **Read-only editor** (`#editor` with `aria-readonly="true"` content): muted background and dashed border, plus the
+  "View only" badge. It is read-only for a Viewer, before the first sync, and after editing ended (R7, R8, too_large,
+  compacted, frozen).
+- **Save status** (`#save-status` in the `doc.html` top bar, muted, `role="status"`; P2-F1 b3, PL-6): "Saving..." from
+  a local change until a `saved` event whose hash is the SHA-256 of the page's own text arrives, then "Saved". "Saved"
+  never shows for text no such event has covered. If no covering event arrives within 10 s while connected, "Not saved"
+  (the number is the architect's decision, recorded in P2-F1 amendment 2f-5). A lost connection with unsent changes shows
+  "Offline: kept in this browser" (or "Offline: not kept" without a local copy); editing ended with unsent text shows
+  "Not saved". Empty before the first sync. It only shows text; it never changes what the page does.
   It keeps its width and line height when empty, so a new text never moves the top bar.
 - **Empty states**: one plain sentence saying what is missing, in muted text (never an empty box). An empty
   `.list` or `.table` is hidden; a list item without a link or button reads as muted text; a static

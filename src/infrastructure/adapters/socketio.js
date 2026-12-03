@@ -79,14 +79,6 @@ function createSocketIoGateway({ fanout = null } = {}) {
           }
           ack(answer);
         });
-
-        // Relayed to everyone in the room except the sender.
-        socket.on('edit', (msg) => {
-          const relay = handlers.onEdit(view(socket), msg);
-          if (relay) {
-            socket.to('doc:' + relay.docId).emit('edit', relay);
-          }
-        });
       });
 
       if (fanout) {

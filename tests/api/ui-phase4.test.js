@@ -1,6 +1,6 @@
-// Phase 4d (P4-D7c 7c-7, 7c-8; P4-D7d 7d-6, 7d-7 and the R9 fallback): the client rules R6b, R7, R8, R9 in
-// public/doc.html (through the unchanged Phase 2 editor harness, tests/helpers/editor.js), and the basic flows
-// of public/share.html and public/history.html (a small fake DOM below). Every fetch goes to the real API.
+// Phase 4d (P4-D7c 7c-7, 7c-8; P4-D7d 7d-6, 7d-7): the basic flows of public/share.html and public/history.html (a small fake
+// DOM below), and the restore reaching an open editor page (tests/helpers/editor.js). The R7, R8 and R9 page rules are in
+// ui-access.test.js since 2f-5. Every fetch goes to the real API.
 // The R6b / history case waits about 61 s once: a revision needs the 1-minute change-of-saver floor (P4-D4).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,62 +29,7 @@ async function sharedDoc(level, content = 'base') {
   return { owner, member, doc };
 }
 
-test('R9: a Viewer\'s page is read-only with no autosave, and remote edits still apply (R1)', async () => {
-  const { owner, member, doc } = await sharedDoc('viewer');
-  const ed = await openEditor(doc.id, { cookie: member.cookie, realtime: { base: urls[urls.length - 1] } });
-  assert.ok(await ed.waitFor(() => ed.state().joined));
-  assert.equal(ed.content.readOnly, true);
-  assert.ok(ed.requests.some((r) => r.url === `/api/docs/${doc.id}/access/me`), 'asked access/me on load');
-  ed.type('base, typed anyway');
-  ed.advance(2000);
-  await ed.idle();
-  assert.equal(ed.puts().length, 0, 'no autosave for a Viewer');
-  const peer = await connected(urls[0], owner.cookie);
-  await join(peer, doc.id);
-  ed.content.value = 'base'; // the textarea is read-only in a browser; the harness can only reset it
-  peer.emit('edit', { docId: doc.id, base: sha256('base'), from: 4, to: 4, text: '!' });
-  assert.ok(await ed.waitFor(() => ed.content.value === 'base!'), 'R1 still applies');
-  const own = await openEditor(doc.id, { cookie: owner.cookie });
-  await own.idle();
-  assert.equal(own.content.readOnly, false, 'the owner\'s page is editable');
-});
-
-test('R9 fallback and R7: access/me failing keeps the page editable; a save answered 403 shows R7 and stops autosave', async () => {
-  const { member, doc } = await sharedDoc('viewer');
-  const ed = await openEditor(doc.id, {
-    cookie: member.cookie,
-    respond: (method, url) => (url.endsWith('/access/me') ? fail503() : undefined)
-  });
-  await ed.idle();
-  assert.ok(!ed.content.readOnly, 'on first load the mode stays editable when access/me fails (P2-D3c)');
-  ed.type('my viewer text');
-  ed.advance(1000);
-  await ed.idle();
-  assert.equal(ed.puts().length, 1);
-  assert.deepEqual(ed.bannerKinds(), ['forbidden']);
-  assert.match(ed.bannerText(), /You can no longer edit this document/);
-  assert.equal(ed.content.value, 'my viewer text', 'the text stays on screen');
-  assert.equal(ed.content.readOnly, true);
-  assert.deepEqual(ed.alerts, [], 'no alert any more');
-  ed.advance(5000);
-  await ed.idle();
-  assert.equal(ed.puts().length, 1, 'autosave stopped');
-});
-
-test('R8: a save answered 404 (removed meanwhile) shows R8 and keeps the text', async () => {
-  const { owner, member, doc } = await sharedDoc('editor');
-  const ed = await openEditor(doc.id, { cookie: member.cookie });
-  await ed.idle();
-  assert.equal(ed.content.readOnly, false);
-  await call(owner, 'DELETE', `/api/docs/${doc.id}/access/${member.id}`);
-  ed.type('typed after removal');
-  ed.advance(1000);
-  await ed.idle();
-  assert.deepEqual(ed.bannerKinds(), ['gone']);
-  assert.match(ed.bannerText(), /no longer available to you/);
-  assert.equal(ed.content.value, 'typed after removal');
-  assert.deepEqual(ed.alerts, []);
-});
+// 2f-5: the R7, R8 and R9 page tests moved to tests/api/ui-access.test.js (the page is now a Yjs client).
 
 // ----- a small fake DOM for share.html and history.html -----
 function element(tag) {
@@ -163,18 +108,13 @@ test('share.html: the owner lists access, grants, changes a level and removes; o
   assert.equal(asMember.els.message.textContent, 'Only the owner can manage access.');
 });
 
-test('R6b + history.html: an Editor restores from the history page; the owner\'s clean tab re-reads (restored: true); a dirty tab keeps its text', { timeout: 3 * 60 * 1000 }, async () => {
+test('history.html: an Editor restores from the history page; the owner\'s open page converges on the restored text and shows the banner; a save since the page opened is a 409', { timeout: 3 * 60 * 1000 }, async () => {
   const { owner, member, doc } = await sharedDoc('editor', 'good text');
   await sleep(61 * 1000); // past the 1-minute floor: the Editor's save records the owner's text
   assert.equal((await call(member, 'PUT', `/api/docs/${doc.id}`, { content: 'bad edit', version: 2 })).status, 200);
-  const clean = await openEditor(doc.id, { cookie: owner.cookie, realtime: { base: urls[0] } });
-  assert.ok(await clean.waitFor(() => clean.state().joined));
-  const dirty = await openEditor(doc.id, { cookie: owner.cookie, realtime: { base: urls[urls.length - 1] } });
-  assert.ok(await dirty.waitFor(() => dirty.state().joined));
-  await clean.waitFor(() => false, 200);
-  clean.advance(1000); // past the one-resync-per-second limit (fake timers), as the Phase 2 UI tests do
-  dirty.type('bad edit, mine unsaved');
-  const dirtyGets = dirty.gets().length;
+  const open = await openEditor(doc.id, { cookie: owner.cookie, realtime: { base: urls[0] } });
+  assert.ok(await open.waitFor(() => open.state().synced));
+  assert.equal(open.text(), 'bad edit');
   const history = await openPage('history.html', doc.id, member.cookie, ['back', 'message', 'list', 'shown-title', 'shown', 'restore']);
   assert.equal(history.els.list.children.length, 1);
   await history.els.list.children[0].children[0].fire('click');
@@ -184,14 +124,12 @@ test('R6b + history.html: an Editor restores from the history page; the owner\'s
   await history.els.restore.fire('click');
   await history.idle();
   assert.match(history.els.message.textContent, /Restored revision #1/);
-  assert.ok(await clean.waitFor(() => clean.content.value === 'good text'), 'R6b: the clean tab re-read the restored text');
-  assert.equal(clean.state().version, 4);
-  await dirty.waitFor(() => false, 300);
-  assert.equal(dirty.content.value, 'bad edit, mine unsaved', 'R2: a dirty tab keeps its text');
-  assert.equal(dirty.gets().length, dirtyGets, 'and makes no GET');
+  assert.ok(await open.waitFor(() => open.text() === 'good text'), 'the open page converged on the restored text');
+  assert.ok(await open.waitFor(() => open.bannerKinds().includes('restored')), 'and shows the restored banner');
   assert.equal(history.els.list.children.length, 3, 'the list now shows before_restore and restore');
   // P4-D4 4b (4d review 3): the page restores with the version it has seen; a save since then is a 409.
-  assert.equal((await call(owner, 'PUT', `/api/docs/${doc.id}`, { content: 'saved meanwhile', version: 4 })).status, 200);
+  const seen = (await call(owner, 'GET', `/api/docs/${doc.id}`)).body.version;
+  assert.equal((await call(owner, 'PUT', `/api/docs/${doc.id}`, { content: 'saved meanwhile', version: seen })).status, 200);
   await history.els.list.children[0].children[0].fire('click');
   await history.idle();
   await history.els.restore.fire('click');

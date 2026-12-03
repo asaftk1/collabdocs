@@ -1,4 +1,4 @@
-// Phase 2 AC5 (NFR2) and AC6: edits reach the other sessions on the same document within 500 ms (p95),
+// Phase 2 AC5 (NFR2) and AC6 (since 2f-5 with Yjs updates): updates reach the other sessions on the same document within 500 ms (p95),
 // across replicas, and nothing reaches sessions on other documents or of other users.
 // Also the saved { version, hash } event (P2-D3b) and that a peer's next PUT with that version succeeds.
 const test = require('node:test');
@@ -6,13 +6,14 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { entry, rawCall, register } = require('../helpers/http');
 const { connected, join, record, closeAll, sleep, until, p95 } = require('../helpers/realtime');
+const { openClient } = require('../helpers/collab-client');
 
 const urls = (process.env.API_URLS || entry).split(',').filter(Boolean);
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 test.after(closeAll);
 
-test('100 edits at the 100 ms cadence reach peers on the other replica and through nginx with p95 < 500 ms; other documents and users get nothing', async () => {
+test('100 updates at the 100 ms cadence reach peers on the other replica and through nginx with p95 < 500 ms; other documents and users get nothing', async () => {
   const user = await register(entry);
   const other = await register(entry);
   const post = (u, title) => rawCall(entry, 'POST', '/api/docs', { body: { title }, cookie: u.cookie });
@@ -20,39 +21,37 @@ test('100 edits at the 100 ms cadence reach peers on the other replica and throu
   const y = (await post(user, 'doc Y')).body;
   const z = (await post(other, 'doc Z')).body;
 
-  const sender = await connected(urls[0], user.cookie); // app1
-  const crossPeer = await connected(urls[urls.length - 1], user.cookie); // app2: needs the Redis fan-out
-  const nginxPeer = await connected(entry, user.cookie); // whichever replica nginx picked
-  const otherDoc = await connected(entry, user.cookie); // same user, document Y
-  const otherUser = await connected(entry, other.cookie); // another user, document Z
-  for (const [s, d] of [[sender, x], [crossPeer, x], [nginxPeer, x], [otherDoc, y], [otherUser, z]]) {
-    assert.deepEqual(await join(s, d.id), { ok: true });
-  }
-  const logs = { sender: record(sender), crossPeer: record(crossPeer), nginxPeer: record(nginxPeer), otherDoc: record(otherDoc), otherUser: record(otherUser) };
+  const sender = await openClient(urls[0], user.cookie, x.id); // app1
+  const crossPeer = await openClient(urls[urls.length - 1], user.cookie, x.id); // app2: needs the Redis fan-out
+  const nginxPeer = await openClient(entry, user.cookie, x.id); // whichever replica nginx picked
+  const otherDoc = await openClient(entry, user.cookie, y.id); // same user, document Y
+  const otherUser = await openClient(entry, other.cookie, z.id); // another user, document Z
+  // The arrival of each update: a snapshot of the peer's text when a remote update was applied.
+  const arrivals = (peer) => {
+    const log = [];
+    peer.doc.on('update', (u, origin) => { if (origin === 'remote') log.push({ at: performance.now(), text: peer.value() }); });
+    return log;
+  };
+  const logs = { crossPeer: arrivals(crossPeer), nginxPeer: arrivals(nginxPeer) };
 
   const sentAt = [];
-  let text = '';
   for (let i = 0; i < 100; i++) {
-    const add = 'edit ' + i + '\n';
     sentAt.push(performance.now());
-    sender.emit('edit', { docId: x.id, base: sha256(text), from: text.length, to: text.length, text: add });
-    text += add;
+    sender.type('edit ' + i + '\n');
     await sleep(100);
   }
-  assert.ok(await until(() => logs.crossPeer.length === 100 && logs.nginxPeer.length === 100, 5000), 'all 100 edits arrived');
+  const full = Array.from({ length: 100 }, (_, i) => 'edit ' + i + '\n').join('');
+  assert.ok(await until(() => crossPeer.value() === full && nginxPeer.value() === full, 5000), 'all 100 updates arrived, in order');
   for (const name of ['crossPeer', 'nginxPeer']) {
-    const latencies = logs[name].map((e) => e.at - sentAt[Number(/edit (\d+)/.exec(e.msg.text)[1])]);
+    const latencies = sentAt.map((t, i) => logs[name].find((e) => e.text.includes('edit ' + i + '\n')).at - t);
     const value = p95(latencies);
     console.log('NFR2 ' + name + ': p95 ' + value.toFixed(1) + ' ms, max ' + Math.max(...latencies).toFixed(1) + ' ms');
     assert.ok(value < 500, name + ' p95 ' + value + ' ms');
-    // In order, unchanged.
-    assert.deepEqual(logs[name].map((e) => e.msg.text), Array.from({ length: 100 }, (_, i) => 'edit ' + i + '\n'));
-    assert.equal(logs[name][0].msg.docId, x.id);
   }
   await sleep(300);
-  assert.equal(logs.sender.length, 0, 'the sender does not get its own edits back');
-  assert.equal(logs.otherDoc.length, 0, 'AC6: a session on another document receives nothing');
-  assert.equal(logs.otherUser.length, 0, 'AC6: another user receives nothing');
+  assert.equal(sender.value(), full, 'the sender keeps its own text');
+  assert.equal(otherDoc.value(), '', 'AC6: a session on another document receives nothing');
+  assert.equal(otherUser.value(), '', 'AC6: another user receives nothing');
 });
 
 test('after a PUT the room gets saved { docId, version, hash of the stored content }; a clean peer saves with that version (200, not 409)', async () => {
@@ -62,8 +61,8 @@ test('after a PUT the room gets saved { docId, version, hash of the stored conte
   const b = await connected(urls[urls.length - 1], user.cookie);
   await join(a, doc.id);
   await join(b, doc.id);
-  const logA = record(a);
-  const logB = record(b);
+  const logA = record(a, ['saved']);
+  const logB = record(b, ['saved']);
   const put = await rawCall(urls[0], 'PUT', '/api/docs/' + doc.id, { body: { content: 'stored text', version: 1 }, cookie: user.cookie });
   assert.equal(put.status, 200);
   assert.ok(await until(() => logA.length === 1 && logB.length === 1), 'both sockets (both replicas) got saved');
@@ -81,20 +80,17 @@ test('after a PUT the room gets saved { docId, version, hash of the stored conte
   assert.equal(logA.length, before + 1, 'only the successful PUT was announced');
 });
 
-test('malformed edits are dropped, not relayed', async () => {
+test('malformed updates are dropped with an answer, not relayed', async () => {
   const user = await register(entry);
   const doc = (await rawCall(entry, 'POST', '/api/docs', { body: { title: 'malformed' }, cookie: user.cookie })).body;
-  const a = await connected(entry, user.cookie);
-  const b = await connected(entry, user.cookie);
-  await join(a, doc.id);
-  await join(b, doc.id);
-  const log = record(b);
-  const good = { docId: doc.id, base: sha256(''), from: 0, to: 0, text: 'ok' };
-  for (const bad of [null, 'text', { ...good, base: 'short' }, { ...good, from: -1 }, { ...good, from: 2, to: 1 }, { ...good, text: 5 }, { ...good, from: 1.5 }]) {
-    a.emit('edit', bad);
+  const a = await openClient(entry, user.cookie, doc.id);
+  const b = await openClient(entry, user.cookie, doc.id);
+  for (const bad of [new Uint8Array([255, 255, 255]), new Uint8Array(0), 'text', null, 5]) {
+    const answer = await a.emitRaw(bad);
+    assert.ok(answer && answer.error, 'refused: ' + JSON.stringify(answer));
   }
-  a.emit('edit', good);
-  assert.ok(await until(() => log.length >= 1));
+  a.type('ok');
+  assert.ok(await until(() => b.value() === 'ok'));
   await sleep(300);
-  assert.deepEqual(log.map((e) => e.msg), [good]);
+  assert.equal(b.value(), 'ok');
 });

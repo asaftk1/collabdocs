@@ -15,6 +15,7 @@ const assert = require('node:assert/strict');
 const { compose, up, sleep, waitFor, status, baseUrl } = require('../helpers/compose');
 const { rawCall, register, startLogin, callback, fakeCode, setCookieValue, randomEmail } = require('../helpers/http');
 const { connect, connected, join, record, closeAll, until } = require('../helpers/realtime');
+const { openClient } = require('../helpers/collab-client');
 
 test.after(closeAll);
 const origin = { origin: baseUrl };
@@ -34,11 +35,9 @@ test('database down: a valid session gets 503 on every document endpoint; no or 
   const doc = (await rawCall(baseUrl, 'POST', '/api/docs', { body: { title: 'db down' }, cookie: user.cookie })).body;
   const other = (await rawCall(baseUrl, 'POST', '/api/docs', { body: { title: 'db down 2' }, cookie: user.cookie })).body;
   const pendingLogin = await startLogin(baseUrl); // the redirect needs no database
-  const sender = await connected(baseUrl + '/_replica/app1', user.cookie, origin);
-  const receiver = await connected(baseUrl + '/_replica/app2', user.cookie, origin);
-  assert.deepEqual(await join(sender, doc.id), { ok: true });
-  assert.deepEqual(await join(receiver, doc.id), { ok: true });
-  const received = record(receiver, ['edit']);
+  const sender = await openClient(baseUrl + '/_replica/app1', user.cookie, doc.id);
+  const receiver = await openClient(baseUrl + '/_replica/app2', user.cookie, doc.id);
+  assert.deepEqual([sender.joined, receiver.joined], [{ ok: true }, { ok: true }]);
   try {
     await compose(['stop', 'db']);
     // Real-time channel: the same status order as REST.
@@ -48,9 +47,9 @@ test('database down: a valid session gets 503 on every document endpoint; no or 
       const anonymous = await connect(baseUrl, cookie, origin);
       assert.deepEqual(anonymous.error && anonymous.error.data, { code: 'unauthorized' }, String(cookie));
     }
-    assert.deepEqual(await join(sender, other.id), { error: 'unavailable' }, 'a join needs the database');
-    sender.emit('edit', { docId: doc.id, base: 'a'.repeat(64), from: 0, to: 0, text: 'relayed without the database' });
-    assert.ok(await until(() => received.length === 1), 'open sockets keep relaying edits (no database needed)');
+    assert.deepEqual(await join(sender.socket, other.id), { error: 'unavailable' }, 'a join needs the database');
+    sender.type('relayed without the database');
+    assert.ok(await until(() => receiver.value() === 'relayed without the database'), 'open sockets keep relaying updates (no database needed)');
 
     const requests = [
       ['GET', '/api/docs'],

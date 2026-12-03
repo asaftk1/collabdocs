@@ -6,6 +6,8 @@ const { compose, freshStack, inspect, sleep, waitFor, status, baseUrl } = requir
 const { api } = require('../helpers/http');
 const { io } = require('socket.io-client');
 const { connected, join, record, closeAll, until } = require('../helpers/realtime');
+const { openClient } = require('../helpers/collab-client');
+const Y = require('yjs');
 
 test.after(closeAll);
 
@@ -152,7 +154,7 @@ test('hung replica (paused): the first requests wait for the proxy timeout, then
   assert.notEqual(await waitFor(replicaUp('app1'), 30000), null, 'replica serves again after unpause');
 });
 
-test('real-time: a socket on a crashed replica reconnects through nginx and receives edits again', async () => {
+test('real-time: a socket on a crashed replica reconnects through nginx and receives updates again', async () => {
   const doc = await setup();
   const cookie = await client.cookie();
   // Place the socket on app1: app2 is stopped while it connects through nginx.
@@ -167,22 +169,28 @@ test('real-time: a socket on a crashed replica reconnects through nginx and rece
   const joins = [];
   // Like doc.html: join the document room on every (re)connect.
   socket.on('connect', () => socket.emit('join', { docId: doc.id }, (ack) => joins.push(ack)));
-  const received = record(socket, ['edit']);
+  const received = record(socket, ['update']);
   try {
     assert.ok(await until(() => joins.length === 1, 10000), 'joined on app1');
     await compose(['start', 'app2']);
     assert.notEqual(await waitFor(replicaUp('app2'), 60000), null, 'app2 is back');
-    const peer = await connected(baseUrl + '/_replica/app2', cookie, { origin: baseUrl });
-    assert.deepEqual(await join(peer, doc.id), { ok: true });
+    const peer = await openClient(baseUrl + '/_replica/app2', cookie, doc.id);
+    assert.deepEqual(peer.joined, { ok: true });
 
     const t0 = Date.now();
     await compose(['exec', '-T', 'app1', 'sh', '-c', 'kill -9 $(pidof node)']).catch(() => {});
     assert.ok(await until(() => joins.length === 2, 20000), 'reconnected and joined again: ' + JSON.stringify(joins));
     console.log('real-time reconnect after a replica crash: ' + (Date.now() - t0) + ' ms');
     assert.deepEqual(joins, [{ ok: true }, { ok: true }]);
-    peer.emit('edit', { docId: doc.id, base: 'a'.repeat(64), from: 0, to: 0, text: 'after failover' });
-    assert.ok(await until(() => received.length === 1, 5000), 'edits arrive again');
-    assert.equal(received[0].msg.text, 'after failover');
+    // like doc.html after a reconnect: sync, so the replica that now serves the socket has the document open
+    const synced = await socket.timeout(5000).emitWithAck('sync', { docId: doc.id, sv: Y.encodeStateVector(new Y.Doc()) });
+    assert.equal(synced.ok, true);
+    peer.type('after failover');
+    assert.ok(await until(() => received.length >= 1, 5000), 'updates arrive again');
+    const seen = new Y.Doc();
+    Y.applyUpdate(seen, new Uint8Array(synced.update));
+    for (const e of received) Y.applyUpdate(seen, new Uint8Array(e.msg.update));
+    assert.equal(seen.getText('t').toString(), 'after failover');
   } finally {
     socket.close();
   }

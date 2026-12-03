@@ -1,12 +1,21 @@
 // Phase 4d (P4-D5 socket path, P4-D7c 7c-6; plan 4d points 1-5): join asks the domain and stores the edit
-// right, a Viewer's edits are dropped, access changes disconnect the affected sockets, and the sweep re-checks
+// right, a Viewer's updates are dropped, access changes disconnect the affected sockets, and the sweep re-checks
 // access with one lookup. In-memory gateway and storage, no infrastructure.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const Y = require('yjs');
 const { startApp } = require('../fakes/test-app');
 
 const request = (headers) => ({ headers: { host: 'localhost:3000', origin: 'http://localhost:3000', ...headers } });
-const edit = (docId) => ({ docId, base: 'a'.repeat(64), from: 0, to: 0, text: 'x' });
+// 2f-5: the edit relay is gone; a client syncs and then sends a Yjs update (the same rights rule, checked at join).
+const edit = async (c, docId) => {
+  await c.sync({ docId, sv: Y.encodeStateVector(new Y.Doc()) });
+  const doc = new Y.Doc();
+  let update;
+  doc.on('update', (u) => { update = u; });
+  doc.getText('t').insert(0, 'x');
+  return c.update({ docId, update });
+};
 const json = (cookie) => ({ cookie, 'Content-Type': 'application/json' });
 
 async function setup() {
@@ -42,9 +51,9 @@ test('edit relay: Owner and Editor edits reach the others; a Viewer\'s edits are
   try {
     const [o, e, v] = await Promise.all([owner, editor, viewer].map(connect));
     for (const c of [o, e, v]) await c.join({ docId: doc.id });
-    assert.ok(e.edit(edit(doc.id)), 'the Editor\'s edit is relayed');
-    assert.equal(v.edit(edit(doc.id)), null, 'the Viewer\'s edit is dropped');
-    assert.deepEqual([o.received.length, e.received.length, v.received.length], [1, 0, 1]);
+    assert.deepEqual(await edit(e, doc.id), { ok: true }, 'the Editor\'s edit is relayed');
+    assert.deepEqual(await edit(v, doc.id), { error: 'forbidden' }, 'the Viewer\'s edit is dropped');
+    assert.deepEqual([o.receivedUpdates.length, e.receivedUpdates.length, v.receivedUpdates.length], [1, 0, 1]);
   } finally {
     await app.close();
   }
@@ -60,7 +69,7 @@ test('7c-6: a level change, a removal, a leave and a delete disconnect exactly t
     assert.deepEqual([o.connected, e.connected, v.connected, e2.connected], [true, false, true, false]);
     const back = await connect(editor);
     assert.deepEqual(await back.join({ docId: doc.id }), { ok: true });
-    assert.equal(back.edit(edit(doc.id)), null, 'rejoined with the new (Viewer) right');
+    assert.deepEqual(await edit(back, doc.id), { error: 'forbidden' }, 'rejoined with the new (Viewer) right');
     // A same-level re-grant changes nothing and disconnects nobody.
     await req(owner, 'PUT', d + '/access', { email: await email(editor), level: 'viewer' });
     assert.ok(back.connected);
@@ -127,9 +136,9 @@ test('4d review 1: an upper-case document id joins the canonical (lower-case) ro
     assert.deepEqual(await o.join({ docId: doc.id }), { ok: true });
     assert.deepEqual(await e.join({ docId: doc.id.toUpperCase() }), { ok: true });
     assert.deepEqual(app.realtime.localConnections()[1].docs, [{ docId: doc.id, canEdit: true }]);
-    const relayed = e.edit(edit(doc.id.toUpperCase()));
-    assert.equal(relayed.docId, doc.id, 'relayed under the canonical id');
-    assert.equal(o.received.length, 1);
+    assert.deepEqual(await edit(e, doc.id.toUpperCase()), { ok: true });
+    assert.equal(o.receivedUpdates.length, 1, 'relayed to the room of the canonical id');
+    assert.equal(o.receivedUpdates[0].payload.docId, doc.id, 'under the canonical id');
     await req(owner, 'PUT', d + '/access', { email: await email(editor), level: 'viewer' });
     assert.equal(e.connected, false, 'the level change reached the upper-case tab');
   } finally {

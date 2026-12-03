@@ -92,13 +92,6 @@ function createMemoryRealtime() {
             return { ok: true };
           }
           return answer;
-        },
-        edit(msg) {
-          const relay = handlers.onEdit(view(client), msg);
-          if (relay) {
-            deliver(relay.docId, 'edit', relay, client);
-          }
-          return relay;
         }
       };
       clients.set(client.id, client);

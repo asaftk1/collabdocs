@@ -24,9 +24,6 @@
  *   On { ok: true, canEdit } the gateway adds the connection to the document's audience, stores canEdit for
  *   it, and acks exactly { ok: true } (canEdit never reaches the client; frozen tests pin the ack). An error
  *   answer is sent unchanged as the ack. A join without an ack function is ignored (no handler call).
- * @property {(connection: Connection, msg: any) => ({ docId: string, base: string, from: number, to: number, text: string } | null)} onEdit
- *   Synchronous and storage-free. A non-null result is relayed to everyone in the document except the sender.
- *   Kept as an alias until the 2f-5 client sends `update` instead (P2-F1).
  * @property {(connection: Connection, msg: any) => Promise<{ ok: true, update: Uint8Array, stateVector: Uint8Array, generation: number, frozen: string|null } | { error: 'not_found'|'busy'|'unavailable' }>} onSync
  *   2f-4. The `sync` event { docId, sv }: only from a connection that joined the document. The gateway acks the answer unchanged.
  * @property {(connection: Connection, msg: any) => Promise<{ ok: true, relay: { docId: string, update: Uint8Array } } | { error: 'forbidden'|'frozen'|'too_large'|'malformed'|'not_found'|'busy' }>} onUpdate

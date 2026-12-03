@@ -4,11 +4,22 @@
 // - Redis down (option (b)): the fan-out reaches only the local replica, so the session sweep (every 2 s on
 //   the test stack) disconnects a removed member on the other replica.
 const test = require('node:test');
+const Y = require('yjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { compose, up, baseUrl } = require('../helpers/compose');
 const { register, rawCall } = require('../helpers/http');
 const { connected, join, record, closeAll, sleep, until } = require('../helpers/realtime');
+
+// 2f-5: the edit relay is gone; a socket syncs, then sends Yjs updates (the rights rule is the same, checked at join).
+const oneUpdate = (text) => {
+  const doc = new Y.Doc();
+  let update;
+  doc.on('update', (u) => { update = u; });
+  doc.getText('t').insert(0, text);
+  return update;
+};
+const syncOf = (socket, docId) => socket.timeout(5000).emitWithAck('sync', { docId, sv: Y.encodeStateVector(new Y.Doc()) });
 
 test.after(async () => {
   closeAll();
@@ -27,7 +38,7 @@ async function sharedDoc(level) {
 }
 const closed = (socket) => new Promise((resolve) => socket.once('disconnect', (reason) => resolve(reason)));
 
-test('7c-6: a level change, a leave and a delete disconnect the right sockets on both replicas; a Viewer\'s edits are dropped', async () => {
+test('7c-6: a level change, a leave and a delete disconnect the right sockets on both replicas; a Viewer\'s updates are dropped', async () => {
   await up();
   const { owner, member, doc } = await sharedDoc('editor');
   const ownerSocket = await connected(app1, owner.cookie, origin);
@@ -47,13 +58,15 @@ test('7c-6: a level change, a leave and a delete disconnect the right sockets on
   // The rejoin stores the Viewer right: its edits are dropped, the owner's are relayed.
   const viewer = await connected(app2, member.cookie, origin);
   assert.deepEqual(await join(viewer, doc.id), { ok: true });
-  const toOwner = record(ownerSocket);
-  const toViewer = record(viewer);
-  viewer.emit('edit', { docId: doc.id, base: sha256(''), from: 0, to: 0, text: 'viewer' });
-  ownerSocket.emit('edit', { docId: doc.id, base: sha256(''), from: 0, to: 0, text: 'owner' });
-  assert.ok(await until(() => toViewer.some((e) => e.name === 'edit'), 5000), 'the Viewer receives live typing');
+  const toOwner = record(ownerSocket, ['update']);
+  const toViewer = record(viewer, ['update']);
+  await syncOf(viewer, doc.id);
+  await syncOf(ownerSocket, doc.id);
+  assert.deepEqual(await viewer.timeout(3000).emitWithAck('update', { docId: doc.id, update: oneUpdate('viewer') }), { error: 'forbidden' });
+  assert.deepEqual(await ownerSocket.timeout(3000).emitWithAck('update', { docId: doc.id, update: oneUpdate('owner') }), { ok: true });
+  assert.ok(await until(() => toViewer.some((e) => e.name === 'update'), 5000), 'the Viewer receives live typing');
   await sleep(300);
-  assert.equal(toOwner.filter((e) => e.name === 'edit').length, 0, 'the Viewer\'s edit was dropped');
+  assert.equal(toOwner.filter((e) => e.name === 'update').length, 0, 'the Viewer\'s update was dropped');
   // Leave: the leaver's socket closes; a rejoin is not_found.
   const left = closed(viewer);
   assert.equal((await rawCall(baseUrl, 'DELETE', `/api/docs/${doc.id}/access/me`, { cookie: member.cookie })).status, 204);

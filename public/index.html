@@ -96,7 +96,23 @@
       location.href = '/doc.html?id=' + doc.id;
     });
 
+    // 2f-5 (P2-F1 b2): signing out deletes this browser's local copies of documents (any unsent text in them with it).
+    // A session that merely expires does not: the copy waits for the same user (and is deleted if another signs in).
+    async function clearLocalCopies() {
+      try {
+        if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return;
+        const list = await indexedDB.databases();
+        await Promise.all(list.filter((d) => d.name && d.name.startsWith('collabdocs:')).map((d) => new Promise((resolve) => {
+          const request = indexedDB.deleteDatabase(d.name);
+          request.onsuccess = request.onerror = request.onblocked = () => resolve();
+        })));
+      } catch (err) {
+        // nothing to clear
+      }
+    }
+
     document.getElementById('logout').addEventListener('click', async () => {
+      await clearLocalCopies();
       let res = null;
       try {
         res = await fetch('/api/auth/logout', {

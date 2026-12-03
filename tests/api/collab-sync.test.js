@@ -138,7 +138,7 @@ test('two replicas opening a legacy document (text, no ydoc) at the same moment 
   assert.equal((await get(user, doc.id)).content, 'legacy text!');
 });
 
-test('the old edit event still works next to update (alias until the 2f-5 client)', async () => {
+test('the old edit event is gone: an edit is neither relayed nor answered (removed in 2f-5)', async () => {
   const user = await register(entry);
   const doc = await newDoc(user);
   const [s1, s2] = [await connected(app1, user.cookie, { origin: new URL(app1).origin }), await connected(app2, user.cookie, { origin: new URL(app2).origin })];
@@ -148,6 +148,6 @@ test('the old edit event still works next to update (alias until the 2f-5 client
   s2.on('edit', (m) => got.push(m));
   const base = crypto.createHash('sha256').update('').digest('hex');
   s1.emit('edit', { docId: doc.id, base, from: 0, to: 0, text: 'old way' });
-  assert.ok(await until(() => got.length === 1, 3000));
-  assert.deepEqual(got[0], { docId: doc.id, base, from: 0, to: 0, text: 'old way' });
+  await sleep(600);
+  assert.deepEqual(got, [], 'nothing was relayed');
 });

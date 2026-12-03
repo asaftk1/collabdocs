@@ -48,7 +48,7 @@ function join(socket, docId, timeoutMs = 5000) {
 }
 
 // Records every event of the given names with its arrival time (ms, performance.now()).
-function record(socket, names = ['edit', 'saved']) {
+function record(socket, names = ['update', 'saved']) {
   const log = [];
   for (const name of names) {
     socket.on(name, (msg) => log.push({ name, msg, at: performance.now() }));

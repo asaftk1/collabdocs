@@ -2,14 +2,13 @@
 // (src/infrastructure/adapters/socketio.js) calls them and sends their answers unchanged (P2-D3, P2-D3b, P2-D3c, C9).
 // Since 2f-4 (P2-F1) the server also holds the merged Yjs document of each open document: `sync` and `update` go to the
 // use cases U16-U17, the persist loop (collab-loop.js) calls U18, and PUT stays the REST write (version/409). The old `edit`
-// relay (onEdit) stays as an alias until the 2f-5 client sends `update`.
+// relay (onEdit) was removed in 2f-5 when the client began to send `update`.
 const { storageCause } = require('../../infrastructure/errors');
 const { readToken, sha256 } = require('../http/middleware/session');
 const { uuidPattern } = require('../ids');
 const { DomainError } = require('../../domain/errors');
 const { createCollabLoop } = require('./collab-loop');
 
-const hashPattern = /^[0-9a-f]{64}$/;
 
 // The Origin must be this site (blocks cross-site WebSocket hijacking). nginx passes the browser's
 // Host header unchanged on the socket paths, so Origin host and Host must be equal.
@@ -79,22 +78,6 @@ function createRealtimeHandlers({ sessions, application, log, realtime = null, m
       log.error('storage error', storageCause(err), 'storage');
       return { error: 'unavailable' };
     }
-  }
-
-  // edit { docId, base, from, to, text }: relayed to the other members of the document, only from a
-  // connection that joined it with the edit right (a Viewer's edits are dropped, P4-D3). Only the right stored
-  // at join is checked: no storage access, so relaying keeps working during a database outage (P2-D3c).
-  function onEdit(connection, msg) {
-    if (!msg || typeof msg.docId !== 'string' || !connection.inDoc(msg.docId) || !connection.canEdit(msg.docId)) {
-      return null;
-    }
-    const { base, from, to, text } = msg;
-    const docId = msg.docId.toLowerCase(); // the canonical id of the rooms (4d review 1)
-    if (typeof base !== 'string' || !hashPattern.test(base) || !Number.isInteger(from) || !Number.isInteger(to) ||
-        from < 0 || to < from || typeof text !== 'string') {
-      return null;
-    }
-    return { docId, base, from, to, text };
   }
 
   // Session sweep (B2): logout disconnects sockets through Redis, and the handshake checks the session only
@@ -184,7 +167,7 @@ function createRealtimeHandlers({ sessions, application, log, realtime = null, m
     return { ok: true, relay: { docId, update: r.relay } };
   }
 
-  return { authenticate, onJoin, onEdit, onSync, onUpdate, sweep, collab, flushCollab: () => collab.flushAll() };
+  return { authenticate, onJoin, onSync, onUpdate, sweep, collab, flushCollab: () => collab.flushAll() };
 }
 
 module.exports = { createRealtimeHandlers };

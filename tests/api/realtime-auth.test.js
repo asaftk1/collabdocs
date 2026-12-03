@@ -6,6 +6,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { entry, rawCall, register, login } = require('../helpers/http');
 const { connect, connected, join, record, closeAll, sleep, until } = require('../helpers/realtime');
+const { openClient } = require('../helpers/collab-client');
+const Y = require('yjs');
 
 const urls = (process.env.API_URLS || entry).split(',').filter(Boolean);
 const newDoc = async (user, title = 'realtime auth') =>
@@ -50,27 +52,28 @@ test('join: own document "ok"; another user\'s, a missing or a malformed id "not
   assert.deepEqual(await join(socket, 'not-a-uuid'), { error: 'not_found' });
 });
 
-test('edits are relayed only from a socket that joined the room: another user gets nothing in, nothing out', async () => {
+test('updates are relayed only from a socket that joined the room: another user gets nothing in, nothing out', async () => {
   const a = await register(entry);
   const b = await register(entry);
   const docA = await newDoc(a);
-  const owner = await connected(urls[0], a.cookie);
-  const peer = await connected(urls[urls.length - 1], a.cookie);
+  const owner = await openClient(urls[0], a.cookie, docA.id);
+  const peer = await openClient(urls[urls.length - 1], a.cookie, docA.id);
   const intruder = await connected(entry, b.cookie);
-  await join(owner, docA.id);
-  await join(peer, docA.id);
   assert.deepEqual(await join(intruder, docA.id), { error: 'not_found' });
-  const peerLog = record(peer);
+  const peerLog = record(peer.socket);
   const intruderLog = record(intruder);
-  // B sends an edit for A's document without being in the room: dropped.
-  intruder.emit('edit', { docId: docA.id, base: 'b'.repeat(64), from: 0, to: 0, text: 'injected' });
-  // A's own edit and a REST save reach A's peer, never B.
-  owner.emit('edit', { docId: docA.id, base: 'c'.repeat(64), from: 0, to: 0, text: 'from A' });
+  // B sends an update for A's document without being in the room: refused, relayed to nobody.
+  const injected = new Y.Doc();
+  injected.getText('t').insert(0, 'injected');
+  const refused = await intruder.timeout(3000).emitWithAck('update', { docId: docA.id, update: Y.encodeStateAsUpdate(injected) });
+  assert.deepEqual(refused, { error: 'not_found' });
+  // A's own typing and a REST save reach A's peer, never B.
+  owner.type('from A');
   assert.equal((await rawCall(entry, 'PUT', '/api/docs/' + docA.id, { body: { content: 'saved', version: 1 }, cookie: a.cookie })).status, 200);
-  assert.ok(await until(() => peerLog.length === 2), 'the peer got the edit and the saved event');
+  assert.ok(await until(() => peerLog.some((e) => e.name === 'saved')), 'the peer got the saved event');
   await sleep(300);
-  assert.deepEqual(peerLog.map((e) => e.name).sort(), ['edit', 'saved']);
-  assert.equal(peerLog.find((e) => e.name === 'edit').msg.text, 'from A', 'the injected edit was not relayed');
+  assert.ok(peerLog.some((e) => e.name === 'update'), 'and the updates');
+  assert.ok(!peer.value().includes('injected'), 'the injected update was not relayed');
   assert.deepEqual(intruderLog, [], 'the other user received nothing');
 });
 
