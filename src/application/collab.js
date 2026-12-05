@@ -80,12 +80,16 @@ function createSteps(d) {
   // D1: bring this replica's state in step with the stored one. Reads only version and generation when they are
   // what this replica last wrote. A different generation (compacted or rebuilt elsewhere) or a ydoc written by
   // old code reopens the document from storage, and the caller tells its local clients to reset.
-  async function syncWithStore(docId, { full = false } = {}) {
+  // `queueDrops` is for the persist tick only (never inside exclusive: PUT and restore call this with it off, from inside
+  // their own slot): the drop and reopen then wait for the document's PUT or restore in flight (2f-6), so they cannot close
+  // the document under it. Once it has the slot it looks again, because that call may have reopened or released the document.
+  async function syncWithStore(docId, { full = false, queueDrops = false } = {}) {
     const k = known.get(docId);
     const stored = await d.documents.loadCollab(docId, full ? undefined : k);
     if (!stored) return { gone: true };
     if (stored.unchanged) return { diff: null };
     if (stored.generation !== k.generation || !stored.ydoc) {
+      if (queueDrops) return exclusive(docId, async () => (known.has(docId) ? syncWithStore(docId, { full: true }) : { gone: true }));
       drop(docId);
       const r = await open(docId, { force: true });
       return r === 'ready' ? { reset: true } : { gone: true };
@@ -194,7 +198,7 @@ const persistDocument = (d) => async ({ docId, savedBy }) => {
   for (let attempt = 0; attempt <= s.limits.maxAttempts; attempt++) {
     const k = s.known.get(docId);
     if (!k) return out;
-    const synced = await s.syncWithStore(docId, { full: attempt > 0 });
+    const synced = await s.syncWithStore(docId, { full: attempt > 0, queueDrops: true });
     if (synced.gone) {
       s.drop(docId);
       return out;

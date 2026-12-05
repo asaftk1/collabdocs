@@ -59,7 +59,10 @@ test('logout closes the page\'s socket and sends the page to login; the unsent t
   a.socket().connect();
   assert.ok(await until(() => a.state().synced));
   assert.ok([200, 204].includes((await call(user, 'POST', '/api/auth/logout', {})).status));
-  assert.ok(await until(() => a.log.navigations.length > 0, 8000), 'the page left for login');
+  // The server closes the sockets before it deletes the session row, so the page's first check (access/me) can still be
+  // authorized; the page then leaves on its reconnect (handshake "unauthorized", then auth/me 401). The page's timers are
+  // fake in this harness, so the wait advances them, as a browser's clock would.
+  assert.ok(await until(() => { a.advance(1000); return a.log.navigations.length > 0; }, 8000), 'the page left for login');
   assert.equal(a.log.navigations[0], '/login.html?next=' + encodeURIComponent('/doc.html?id=' + doc.id));
   assert.equal((await a.copies()).length, 1, 'the copy is kept for the same user');
 });
