@@ -1,6 +1,6 @@
 // P2-F2 guard (sub-phase 2f): ONE guard and ONE baseline for the frozen tests. It replaces
-// tests/unit/prior-tests-unchanged.test.js (Phase 1-2, baseline 296990d) and
-// tests/unit/phase4-tests-unchanged.test.js (baseline 91fe0fd). Every file under tests/ that existed at the
+// tests/unit/prior-tests-unchanged.test.js (Phase 1-2, baseline da63006) and
+// tests/unit/phase4-tests-unchanged.test.js (baseline 0b49262). Every file under tests/ that existed at the
 // baseline commit is byte-identical to it, except the allow-list below. The baseline is the last commit before
 // any 2f change (a commit cannot hold its own hash, so the baseline is an earlier commit).
 // Allow-list kinds: "deleted" (the file must be absent), "modified" (excluded from the byte check, each with
@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const baseline = '2d8e5d7397a28208edfe7531a0e86c9064a8f66c';
+const baseline = 'f618152e91fff880634c69187da5ec43c4941e9f';
 const root = path.join(__dirname, '..', '..');
 
 // "deleted": the file must be absent.
@@ -33,7 +33,8 @@ const modified = {
   'tests/docs/phase6-adrs.test.js': { reason: 'reads architecture-decisions.md from docs/ (docs move, P2-F2)' },
   'tests/docs/phase6-analysis.test.js': { reason: 'reads phase6-analysis.md from docs/ (docs move, P2-F2)' },
   'tests/docs/phase6-roadmap.test.js': { reason: 'reads scaling-roadmap.md from docs/ (docs move, P2-F2)' },
-  'tests/docs/phase6-no-runtime-change.test.js': { reason: 're-scoped to the closed range ca42573..2d8e5d7: Phase 6 changed no runtime, later commits are outside Phase 6 (P2-F2)' },
+  'tests/stack/deploy.test.js': { reason: 'path-only: the project moved to the repository root when it was extracted from the monorepo' },
+  'tests/docs/phase6-no-runtime-change.test.js': { reason: 're-scoped to the closed range 5287789..f618152: Phase 6 changed no runtime, later commits are outside Phase 6 (P2-F2)' },
   // additive edits to shared fakes, helpers and contract files (P2-F1 a, D5)
   'tests/helpers/application.js': { reason: 'adds a fake collab to deps (D5, additive)' },
   'tests/fakes/memory-storage.js': { reason: 'ydoc on the in-memory storage (P2-F1 a, additive)' },

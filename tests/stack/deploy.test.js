@@ -35,7 +35,7 @@ test('README deploy procedure works on a clean machine in under 10 minutes', { t
   const top = (await run('git', ['rev-parse', '--show-toplevel'])).stdout.trim();
   const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
   let lines = readDeployBlock().split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'));
-  const stackDir = path.join(tmp, 'collabdocs-repo', 'projects', 'CollabDocs');
+  const stackDir = path.join(tmp, 'collabdocs-repo');
   const started = Date.now();
   try {
     if (source === 'worktree') {

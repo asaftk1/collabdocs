@@ -1,9 +1,9 @@
 // Phase 6 AC5 (P6-D1, P6-D2): Phase 6 changes no code the server runs and no prior test file.
-// Over the CLOSED range from the last Phase 5 commit (ca42573) to the last Phase 6 commit (2d8e5d7): no runtime
-// path is changed, no test file that existed at ca42573 is deleted, modified, renamed or retyped, except
+// Over the CLOSED range from the last Phase 5 commit (5287789) to the last Phase 6 commit (f618152): no runtime
+// path is changed, no test file that existed at 5287789 is deleted, modified, renamed or retyped, except
 // tests/test-counts.json, whose floors may only rise. If this passes, the code under test in Phase 6 is the
 // code that last passed. Re-scoped on 2026-12-01 (P2-F2): the claim is about Phase 6 only, so commits after
-// 2d8e5d7 (the UI side task and sub-phase 2f) are outside it. The untracked-file check moved to
+// f618152 (the UI side task and sub-phase 2f) are outside it. The untracked-file check moved to
 // tests/unit/tests-frozen.test.js (it covers every runtime and test path, for every commit).
 // Limit: needs git and the history that contains both commits (a shallow clone fails with a clear message).
 const { test } = require('node:test');
@@ -12,8 +12,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const baseline = 'ca42573';
-const phase6End = '2d8e5d7';
+const baseline = '5287789';
+const phase6End = 'f618152';
 const root = path.join(__dirname, '..', '..');
 const runtimePaths = [
   'src', 'public', 'server.js', 'scripts', 'db', 'nginx', 'monitoring', 'docker-compose.yml',

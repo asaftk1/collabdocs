@@ -1,0 +1,1126 @@
+openapi: 3.0.3
+info:
+  title: CollabDocs REST API
+  version: 0.0.0
+  description: |
+    REST API of CollabDocs, derived from the code in `src/web/` (routes, middleware, error mapper) and
+    `src/application/` (use cases, response mappers).
+
+    Not covered here: the Socket.IO real-time channel (`/socket.io/`), the static pages served from `public/`,
+    and the per-replica nginx paths (`/_replica/...`).
+
+    Conventions enforced by the code:
+    - Error bodies are always JSON `{ "error": "<message>" }` (a 409 also carries `currentVersion`).
+    - Every `/api/docs` route checks the session first. Status order: 401 (no or malformed cookie) ->
+      503 (session lookup failed) -> 401 (no live session) -> 400 (input format) -> 404 -> 403 ->
+      400 (domain rule) -> 409 -> 503.
+    - A document the caller is not a member of answers 404, exactly like a missing one.
+    - POST and PUT requests must send `Content-Type: application/json`, otherwise 415 (CSRF hardening).
+    - JSON request bodies on `/api/docs` are limited to 100 KB (102400 bytes, the Express default); larger
+      bodies get 413.
+    - Every response carries an `X-Request-Id` header (an inbound one matching `^[A-Za-z0-9._-]{1,128}$` is
+      reused, otherwise a new UUID).
+    - 429 responses come from the nginx rate limits, not from the app.
+servers:
+  - url: http://localhost:3000
+    description: Placeholder origin. The real origin is the deployment's PUBLIC_ORIGIN.
+tags:
+  - name: ops
+    description: Health and metrics endpoints.
+  - name: auth
+    description: WorkOS sign-in, sign-out and the current user.
+  - name: documents
+    description: Create, read, save and delete documents.
+  - name: sharing
+    description: Access levels and collaborators of a document.
+  - name: revisions
+    description: Revision history and restore.
+security:
+  - cookieAuth: []
+
+paths:
+  /healthz:
+    get:
+      tags: [ops]
+      operationId: getHealth
+      summary: Health check (database answers SELECT 1 within 1 s)
+      security: []
+      responses:
+        '200':
+          description: The database answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+                instance: app1
+        '503':
+          description: The database did not answer within 1 second or failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: unavailable
+                instance: app1
+
+  /metrics:
+    get:
+      tags: [ops]
+      operationId: getMetrics
+      summary: In-process request counters and p95 latency of this replica
+      security: []
+      responses:
+        '200':
+          description: Counters since this replica started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Metrics'
+              example:
+                instance: app1
+                uptimeSeconds: 3600
+                requests:
+                  total: 1520
+                  errors: 3
+                latencyMs:
+                  p95: 12.4
+                  sampleSize: 1000
+
+  /metrics/prometheus:
+    get:
+      tags: [ops]
+      operationId: getPrometheusMetrics
+      summary: Prometheus text-format metrics (internal network only)
+      description: Served by the app; nginx answers 404 for this path, so it is reachable only on the internal network.
+      security: []
+      responses:
+        '200':
+          description: Prometheus exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP http_requests_total Total HTTP requests
+                # TYPE http_requests_total counter
+                http_requests_total{method="GET",route="/api/docs",status="200"} 42
+        '404':
+          description: Returned by nginx when requested from outside.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Not found
+
+  /api/auth/login:
+    get:
+      tags: [auth]
+      operationId: startLogin
+      summary: Redirect to the WorkOS sign-in page
+      security: []
+      parameters:
+        - name: provider
+          in: query
+          required: false
+          description: Skip the provider page and go straight to this sign-in option.
+          schema:
+            type: string
+            enum: [google]
+          example: google
+        - name: next
+          in: query
+          required: false
+          description: Same-origin path to return to after sign-in. Anything else (or an invalid value) falls back to `/`.
+          schema:
+            type: string
+          example: /doc.html?id=3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+      responses:
+        '302':
+          description: Redirect to WorkOS. Sets the short-lived `wos_state` cookie (10 minutes, Path=/api/auth).
+          headers:
+            Location:
+              description: The WorkOS authorization URL.
+              schema:
+                type: string
+                format: uri
+              example: https://api.workos.com/user_management/authorize?client_id=client_FAKE123&state=0123456789abcdef0123456789abcdef
+            Set-Cookie:
+              description: The state cookie, `<32 hex state>.<base64url return path>`.
+              schema:
+                type: string
+              example: wos_state=0123456789abcdef0123456789abcdef.Lw; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=600
+        '400':
+          description: Unknown provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Unknown provider
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/callback:
+    get:
+      tags: [auth]
+      operationId: completeLogin
+      summary: WorkOS callback; creates the session and redirects
+      description: |
+        Success and failure are both 302 redirects. On failure the browser goes to
+        `/login.html?error=<reason>` with no session, where reason is one of `cancelled`, `invalid_state`,
+        `invalid_code`, `unavailable`, `unsupported_email`, `account_conflict`. The `wos_state` cookie is always cleared.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          description: One-time code from WorkOS. Missing, empty or longer than 512 characters gives `invalid_state`.
+          schema:
+            type: string
+            maxLength: 512
+          example: 01HZFAKECODE0000000000000
+        - name: state
+          in: query
+          required: false
+          description: Must equal the state stored in the `wos_state` cookie, otherwise `invalid_state`.
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+          example: 0123456789abcdef0123456789abcdef
+        - name: error
+          in: query
+          required: false
+          description: Set by WorkOS when the user cancelled or WorkOS refused (with no code, gives `cancelled`).
+          schema:
+            type: string
+          example: access_denied
+        - name: wos_state
+          in: cookie
+          required: false
+          description: The state cookie set by `GET /api/auth/login`.
+          schema:
+            type: string
+          example: 0123456789abcdef0123456789abcdef.Lw
+      responses:
+        '302':
+          description: On success, sets the `sid` session cookie (7 days) and redirects to the return path; on failure, redirects to `/login.html?error=<reason>`.
+          headers:
+            Location:
+              description: The return path on success, or `/login.html?error=<reason>`.
+              schema:
+                type: string
+              example: /
+            Set-Cookie:
+              description: Clears `wos_state`; on success also sets `sid` (Secure only when COOKIE_SECURE=1).
+              schema:
+                type: string
+              example: sid=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: End the session
+      description: |
+        Clears the `sid` cookie, deletes the server-side session and disconnects its sockets. Works without a
+        session (then nothing is deleted and the answer is 204). The body is not read, but the
+        Content-Type must be application/json.
+      security:
+        - {}
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+            example: {}
+      responses:
+        '200':
+          description: Session ended; the browser should go on to the WorkOS logout URL.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResponse'
+              example:
+                logoutUrl: https://api.workos.com/user_management/sessions/logout?session_id=session_FAKE123&return_to=http%3A%2F%2Flocalhost%3A3000%2Flogin.html
+        '204':
+          description: No WorkOS session to end (or no session at all).
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          description: The server-side delete failed. The cookie is cleared anyway; the session may still be valid on the server.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Storage unavailable
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: The signed-in user
+      responses:
+        '200':
+          description: The user's id and email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 7b2e4c1a-9f3d-4e8b-a6c5-1d2f3e4a5b6c
+                email: ada@example.com
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs:
+    get:
+      tags: [documents]
+      operationId: listDocuments
+      summary: List the documents the caller owns or has been shared
+      responses:
+        '200':
+          description: Document summaries.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DocumentListItem'
+              example:
+                - id: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+                  title: Meeting notes
+                  updatedAt: '2026-12-01T10:15:30.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+    post:
+      tags: [documents]
+      operationId: createDocument
+      summary: Create a document (the caller becomes the owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRequest'
+            example:
+              title: Meeting notes
+      responses:
+        '201':
+          description: The new document (version 1, empty content).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+              example:
+                id: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+                title: Meeting notes
+                content: ''
+                version: 1
+                createdAt: '2026-12-01T10:00:00.000Z'
+                updatedAt: '2026-12-01T10:00:00.000Z'
+        '400':
+          description: '`Title is required`, `Title is too long` or `Invalid JSON body`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Title is required
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [documents]
+      operationId: getDocument
+      summary: Read a document (any member)
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+              example:
+                id: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+                title: Meeting notes
+                content: Agenda for Monday
+                version: 4
+                createdAt: '2026-12-01T10:00:00.000Z'
+                updatedAt: '2026-12-01T10:15:30.000Z'
+        '400':
+          $ref: '#/components/responses/InvalidDocumentId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+    put:
+      tags: [documents]
+      operationId: saveDocument
+      summary: Replace the whole text (owner or editor)
+      description: |
+        Snapshot save with optimistic concurrency: `version` must equal the stored version, otherwise 409 with
+        the current version. Applied as one replace on the live collaborative document. A 503 is also the
+        answer when the version cannot be incremented (it is already 2147483647).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveDocumentRequest'
+            example:
+              content: Agenda for Monday, updated
+              version: 4
+      responses:
+        '200':
+          description: The saved document (version incremented).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+              example:
+                id: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+                title: Meeting notes
+                content: Agenda for Monday, updated
+                version: 5
+                createdAt: '2026-12-01T10:00:00.000Z'
+                updatedAt: '2026-12-01T10:20:00.000Z'
+        '400':
+          description: '`Invalid document id`, `Content must be a string`, `Version is required`, `Version must be a positive integer` or `Invalid JSON body`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Version is required
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+    delete:
+      tags: [documents]
+      operationId: deleteDocument
+      summary: Delete a document with its grants and revisions (owner only)
+      responses:
+        '204':
+          description: Deleted.
+        '400':
+          $ref: '#/components/responses/InvalidDocumentId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/access/me:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [sharing]
+      operationId: getMyAccess
+      summary: The caller's access level (any member)
+      responses:
+        '200':
+          description: The caller's level.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyAccess'
+              example:
+                level: editor
+        '400':
+          $ref: '#/components/responses/InvalidDocumentId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+    delete:
+      tags: [sharing]
+      operationId: leaveDocument
+      summary: Leave a document (collaborators only; the owner cannot leave)
+      responses:
+        '204':
+          description: The caller's grant was removed.
+        '400':
+          description: '`Invalid document id` or `The owner cannot leave the document; delete it instead`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The owner cannot leave the document; delete it instead
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/access:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [sharing]
+      operationId: listAccess
+      summary: List collaborators (owner only)
+      description: Lists the granted collaborators; the owner is not in the list.
+      responses:
+        '200':
+          description: Collaborators.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AccessEntry'
+              example:
+                - userId: 9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f
+                  email: grace@example.com
+                  level: viewer
+                  grantedAt: '2026-12-02T08:30:00.000Z'
+        '400':
+          $ref: '#/components/responses/InvalidDocumentId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+    put:
+      tags: [sharing]
+      operationId: shareDocument
+      summary: Grant or change a collaborator's level (owner only)
+      description: |
+        Granting the same level again changes nothing and returns the existing grant. Changing a level
+        replaces the grant, so `grantedAt` resets. At most 50 collaborators per document.
+        Rate limited by nginx per session (about 10 per minute, burst 10).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShareRequest'
+            example:
+              email: grace@example.com
+              level: viewer
+      responses:
+        '200':
+          description: The grant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessEntry'
+              example:
+                userId: 9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f
+                email: grace@example.com
+                level: viewer
+                grantedAt: '2026-12-02T08:30:00.000Z'
+        '400':
+          description: |
+            Input format: `Invalid document id`, `Email is required`, `Invalid JSON body`.
+            Domain rules (after the 404/403 checks): `No account with that email`,
+            `Level must be editor or viewer`, `The owner already has full access`,
+            `A document can have at most 50 collaborators`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: No account with that email
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/access/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - name: userId
+        in: path
+        required: true
+        description: The collaborator to remove (UUID, case-insensitive).
+        schema:
+          type: string
+          format: uuid
+        example: 9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f
+    delete:
+      tags: [sharing]
+      operationId: removeCollaborator
+      summary: Remove a collaborator (owner only)
+      description: Removing a user who has no grant is a no-op and still answers 204.
+      responses:
+        '204':
+          description: Removed (or was not a collaborator).
+        '400':
+          description: '`Invalid document id`, `Invalid user id` or `The owner cannot be removed`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The owner cannot be removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [revisions]
+      operationId: listRevisions
+      summary: List revisions (owner or editor)
+      responses:
+        '200':
+          description: Revision summaries (no content, no emails).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RevisionSummary'
+              example:
+                - number: 1
+                  kind: baseline
+                  restoredFrom: null
+                  docVersion: 1
+                  createdAt: '2026-12-01T10:00:00.000Z'
+                  byMe: true
+        '400':
+          $ref: '#/components/responses/InvalidDocumentId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/revisions/{n}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/RevisionNumber'
+    get:
+      tags: [revisions]
+      operationId: getRevision
+      summary: Read one revision with its content (owner or editor)
+      responses:
+        '200':
+          description: The revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionDetail'
+              example:
+                number: 2
+                kind: checkpoint
+                restoredFrom: null
+                docVersion: 3
+                createdAt: '2026-12-01T10:10:00.000Z'
+                byMe: false
+                content: Agenda draft
+        '400':
+          $ref: '#/components/responses/InvalidRevisionPath'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentOrRevisionNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /api/docs/{id}/revisions/{n}/restore:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/RevisionNumber'
+    post:
+      tags: [revisions]
+      operationId: restoreRevision
+      summary: Restore a revision as the current text (owner or editor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreRequest'
+            example:
+              version: 5
+      responses:
+        '200':
+          description: The document after the restore (version incremented).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+              example:
+                id: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+                title: Meeting notes
+                content: Agenda draft
+                version: 6
+                createdAt: '2026-12-01T10:00:00.000Z'
+                updatedAt: '2026-12-01T10:30:00.000Z'
+        '400':
+          description: '`Invalid document id`, `Invalid revision number`, `Version is required`, `Version must be a positive integer` or `Invalid JSON body`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Invalid revision number
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DocumentOrRevisionNotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sid
+      description: |
+        Opaque session token: 64 lowercase hex characters, HttpOnly, SameSite=Lax, Path=/, valid 7 days.
+        Set by `GET /api/auth/callback` after a WorkOS sign-in. A missing or malformed cookie, or more than one
+        `sid` cookie, is treated as no session (401). The `Secure` flag is added only when COOKIE_SECURE=1.
+
+  parameters:
+    DocId:
+      name: id
+      in: path
+      required: true
+      description: Document id (UUID, case-insensitive). Anything else gives 400 `Invalid document id`.
+      schema:
+        type: string
+        format: uuid
+      example: 3f1c2b7e-8a4d-4c6e-9b1a-2d5e7f9a0c3b
+    RevisionNumber:
+      name: n
+      in: path
+      required: true
+      description: Revision number, digits only with no leading zero, 1 to 2147483647. Anything else gives 400 `Invalid revision number`.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 2147483647
+      example: 2
+
+  headers:
+    ClearSessionCookie:
+      description: Clears the `sid` cookie.
+      schema:
+        type: string
+      example: sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+      example:
+        error: Document not found
+    ConflictError:
+      type: object
+      required: [error, currentVersion]
+      properties:
+        error:
+          type: string
+          enum: [Version conflict]
+        currentVersion:
+          $ref: '#/components/schemas/Version'
+      example:
+        error: Version conflict
+        currentVersion: 7
+    Version:
+      type: integer
+      minimum: 1
+      maximum: 2147483647
+      example: 4
+    Timestamp:
+      type: string
+      format: date-time
+      example: '2026-12-01T10:00:00.000Z'
+    Title:
+      type: string
+      description: Stored trimmed; 1 to 200 code points after trimming whitespace.
+      minLength: 1
+      maxLength: 200
+      example: Meeting notes
+    AccessLevel:
+      type: string
+      enum: [owner, editor, viewer]
+      example: editor
+    Document:
+      type: object
+      required: [id, title, content, version, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          $ref: '#/components/schemas/Title'
+        content:
+          type: string
+        version:
+          $ref: '#/components/schemas/Version'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    DocumentListItem:
+      type: object
+      required: [id, title, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          $ref: '#/components/schemas/Title'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    CreateDocumentRequest:
+      type: object
+      required: [title]
+      properties:
+        title:
+          description: Trimmed by the server; a missing or non-string title is answered `Title is required`.
+          allOf:
+            - $ref: '#/components/schemas/Title'
+    SaveDocumentRequest:
+      type: object
+      required: [content, version]
+      properties:
+        content:
+          type: string
+          description: The whole new text. Limited only by the 100 KB request body limit.
+        version:
+          $ref: '#/components/schemas/Version'
+    RestoreRequest:
+      type: object
+      required: [version]
+      properties:
+        version:
+          $ref: '#/components/schemas/Version'
+    MyAccess:
+      type: object
+      required: [level]
+      properties:
+        level:
+          $ref: '#/components/schemas/AccessLevel'
+    AccessEntry:
+      type: object
+      required: [userId, email, level, grantedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        level:
+          type: string
+          enum: [editor, viewer]
+        grantedAt:
+          $ref: '#/components/schemas/Timestamp'
+    ShareRequest:
+      type: object
+      required: [email, level]
+      properties:
+        email:
+          type: string
+          minLength: 1
+          description: Trimmed by the server; must be non-empty after trimming. Matched against existing accounts.
+        level:
+          type: string
+          enum: [editor, viewer]
+    RevisionSummary:
+      type: object
+      required: [number, kind, restoredFrom, docVersion, createdAt, byMe]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        kind:
+          type: string
+          enum: [baseline, checkpoint, before_restore, restore]
+        restoredFrom:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: The restored revision number; set only when kind is `restore`, otherwise null.
+        docVersion:
+          $ref: '#/components/schemas/Version'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        byMe:
+          type: boolean
+          description: Whether the caller saved the text of this revision.
+    RevisionDetail:
+      allOf:
+        - $ref: '#/components/schemas/RevisionSummary'
+        - type: object
+          required: [content]
+          properties:
+            content:
+              type: string
+    User:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+    LogoutResponse:
+      type: object
+      required: [logoutUrl]
+      properties:
+        logoutUrl:
+          type: string
+          format: uri
+    Health:
+      type: object
+      required: [status, instance]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        instance:
+          type: string
+          description: The replica name from config.
+    Metrics:
+      type: object
+      required: [instance, uptimeSeconds, requests, latencyMs]
+      properties:
+        instance:
+          type: string
+        uptimeSeconds:
+          type: integer
+          minimum: 0
+        requests:
+          type: object
+          required: [total, errors]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+            errors:
+              type: integer
+              minimum: 0
+              description: Responses with status 500 or above.
+        latencyMs:
+          type: object
+          required: [p95, sampleSize]
+          properties:
+            p95:
+              type: number
+              nullable: true
+              description: Nearest-rank p95 over the last 1000 requests; null before the first request.
+            sampleSize:
+              type: integer
+              minimum: 0
+              maximum: 1000
+
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Authentication required
+    Forbidden:
+      description: A member without the right for this action (for example a viewer saving).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Forbidden
+    DocumentNotFound:
+      description: The document does not exist or the caller is not a member.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Document not found
+    DocumentOrRevisionNotFound:
+      description: '`Document not found` (missing document or not a member) or `Revision not found`.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Revision not found
+    InvalidDocumentId:
+      description: The id is not a UUID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Invalid document id
+    InvalidRevisionPath:
+      description: '`Invalid document id` or `Invalid revision number`.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Invalid revision number
+    VersionConflict:
+      description: The sent version is not the stored one.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ConflictError'
+          example:
+            error: Version conflict
+            currentVersion: 7
+    PayloadTooLarge:
+      description: The JSON body is over 100 KB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Request body too large
+    UnsupportedMediaType:
+      description: POST and PUT must send Content-Type application/json.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Content-Type must be application/json
+    TooManyRequests:
+      description: Rate limit exceeded. Sent by nginx, not by the app.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Too many requests
+    StorageUnavailable:
+      description: The database could not answer (also the session lookup, and the version limit on writes).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Storage unavailable
+    InternalError:
+      description: Unexpected error, or a stored document that breaks an invariant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Internal error
