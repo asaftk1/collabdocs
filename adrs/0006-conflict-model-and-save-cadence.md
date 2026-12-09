@@ -1,6 +1,6 @@
 # ADR 0006: Conflict model: version/409 detection, live deltas on a matching base, no merge
 
-- **Status:** accepted (Phase 1 D2b; the live model P2-D3b in Phase 2; kept for shared documents in Phase 4, P4-D4 4e, with R6b-R9 added). In place today.
+- **Status:** **superseded in part by P2-F1 (sub-phase 2f, 2026-12-03).** Accepted in Phase 1 (D2b), Phase 2 (P2-D3b) and Phase 4 (P4-D4 4e, R6b-R9). Since 2f the editor is a Yjs CRDT: live editing merges (no `edit` delta, no hash base, no client rules R1-R5, R6, R7-R9 as written, no localStorage draft); the page saves nothing by PUT. **Still in place:** the version/409 mechanism for `PUT` and restore (D2b, Item 5), `saved { docId, version, hash }`, and the 503 quiet status (P2-S3). The text below is the record of the superseded model; the current one is P2-F1 in the log.
 - **Date of the decision:** Phase 0 (P0-5, P0-6), Phase 1 (D2b, Items 1 and 5), Phase 2 (P2-D3b, P2-S3, P2-S7), Phase 4 (P4-D4 4e, P4-D7c). This record was written in Phase 6 (2026-11-24) from the decision log.
 - **Source in the log (`architecture-decisions.md`):** D2b, Item 1, Item 5, P0-5, P0-6, P2-D3b, P2-S3, P2-S7 B3, B4, B7, B8, B9, B13, P4-D4 4e, P4-D7c (R6b-R9 and their amendment). The storage side of the atomic conditional write is ADR 0003; the channel that carries the deltas is ADR 0005.
 

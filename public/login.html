@@ -6,17 +6,26 @@
   <title>Sign in - CollabDocs</title>
   <link rel="stylesheet" href="/app.css">
 </head>
-<body>
-  <main class="page page-narrow">
-  <h1>CollabDocs</h1>
-  <p class="muted">Write documents together, in real time.</p>
+<body class="login">
+  <main class="login-card">
+  <div class="login-head">
+    <span class="login-logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
+    <h1>Welcome to CollabDocs</h1>
+    <p class="login-tagline">Write documents together, in real time.</p>
+  </div>
   <!-- Phase 2e (P2-E1, C12): sign-in and sign-up happen on WorkOS's hosted page; the server sends the
        browser there and back, then sets our own session cookie. The only login since 2e-3 (P2-E13). -->
-  <div class="actions">
-    <a id="signin" class="button button-primary" href="/api/auth/login">Sign in or create an account</a>
-    <a id="google" class="button" href="/api/auth/login?provider=google">Continue with Google</a>
-  </div>
   <div id="message" role="alert"></div>
+  <div class="login-actions">
+    <a id="signin" class="login-btn button-primary" href="/api/auth/login">Sign in or create an account</a>
+    <p class="login-or"><span>or</span></p>
+    <a id="google" class="login-btn" href="/api/auth/login?provider=google">Continue with Google</a>
+  </div>
+  <ul class="login-features">
+    <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg><span>Edit together with live updates</span></li>
+    <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v13"/></svg><span>Share a document with people you choose</span></li>
+    <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Review changes in the version history</span></li>
+  </ul>
   </main>
 
   <script>

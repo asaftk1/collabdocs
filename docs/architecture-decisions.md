@@ -12,9 +12,7 @@ How to read the status markers:
 
 # Architecture diagram (cumulative)
 
-**Current state: as-built Phase 0 + 1 + 2 (including 2e) + 3 + 4 + 5, approved by the Software Architect on 2026-11-23 (5e, Sequential Pipeline: approved before `phase5-summary.md` was written).** It parses and renders with Mermaid 10.9.1 (40 nodes, 54 edges, 11 subgraphs; checked 2026-11-23). **Updated 2026-11-23 after the 5e review, approved by the Software Architect:** the edge `real-time handlers -> RealtimeGateway` ("session sweep: disconnectLocal") was added, so the as-built matches the code (`sweep(gateway)` lists and disconnects connections through the gateway; the Phase 4 diagram lacked it too), and the legend's side-effect sentence was corrected (the session sweep, U15 and logout disconnect directly, not through the dispatcher). It replaces the Phase 4 as-built diagram (approved 2026-11-20, updated 2026-11-22 for UI-D1 and SRC-D1; in git history, commit `78c0100`). It was checked against the code at `78c0100` (every `require` in `server.js`, `src/application/`, `src/web/`, `src/infrastructure/auth-service.js`), not copied from the approved Phase 5 target (`phase5-plan.md` section 10); the differences from that target are listed below.
-
-**Phase 6 (2026-11-24): nothing new in Phase 6.** Phase 6 is analysis only (ADRs, scaling roadmap, pattern analyses); the as-built Phase 0-5 diagram below is the current system. Checked by `tests/docs/phase6-no-runtime-change.test.js` against `ca42573`. It still parses and renders with Mermaid 10.9.1 (40 nodes, 54 edges, 11 subgraphs; checked 2026-11-24). The code-level diagram of Phase 6 (P6-D4) is in `phase6-analysis.md` section 1.5.
+**Current state: as-built Phase 0 + 1 + 2 (including 2e and 2f) + 3 + 4 + 5 (Phase 6 changed no runtime). STATUS: approved by the Software Architect as drawn, including the four differences listed below the legend (2f-6, 2026-12-03). The previous approved diagram (Phase 0-5, 2026-11-23) is in git history at commit `ca42573`.** It parses and renders with Mermaid 10.9.1 (checked 2026-12-03 with `@mermaid-js/mermaid-cli` 10.9.1: 44 nodes, 58 edges, 11 subgraphs). It was written from the code at `9d4e874` (the 2f-5 follow-up), starting from the 2f target of `phase2f-plan.md` section 9; the differences from that target are listed below the legend.
 
 ```mermaid
 flowchart TB
@@ -24,7 +22,9 @@ flowchart TB
   subgraph PRES["Presentation layer: browser"]
     login["login.html<br/>Sign in or create an account<br/>Continue with Google"]
     idx["index.html<br/>documents list (own + shared, from the API)<br/>create, log out"]
-    doc["doc.html<br/>editor, 1 s autosave, rules R1-R6<br/>+ R6b re-read on restored: true<br/>+ R7 403 / R8 404 banners, text kept<br/>+ R9 Viewer read-only via access/me"]
+    doc["doc.html<br/>CodeMirror 6 editor on a Yjs document<br/>sync + updates over the socket, no autosave PUT<br/>save status: Saved only on a covering saved event (10 s timeout)<br/>banners: too_large, compacted, frozen, forbidden (R7),<br/>gone (R8), restored (generic text), localcopy<br/>R9 Viewer read-only via access/me"]
+    bundle["public/vendor/editor.bundle.js<br/>Yjs, CodeMirror 6, y-codemirror.next,<br/>y-indexeddb; 374.7 KB of 600 KB, sha256-tested<br/>built by tools/editor-bundle (one-off)"]
+    idb[("IndexedDB<br/>local copy per user and document:<br/>unsynced updates survive a tab close;<br/>cleared on logout, delete, gone")]
     share["share.html<br/>owner: access list, grant,<br/>change level, remove"]
     hist["history.html<br/>Owner, Editor: revisions,<br/>view, restore (version seen)"]
     css["app.css<br/>design tokens, shared components<br/>linked by every page<br/>(rules: design-standards.md)"]
@@ -39,50 +39,52 @@ flowchart TB
     nginx["nginx 1.27<br/>reverse proxy, passive failover, WebSocket<br/>rate limits: login, callback<br/>+ PUT /api/docs/*/access: 10/min per session (429)"]
   end
 
-  subgraph APP["Application: app1 + app2 (same image, Node 22, stateless)"]
+  subgraph APP["Application: app1 + app2 (same image, Node 22, stateless; mem_limit 2560m)"]
     root["server.js: composition root<br/>builds adapters, createApplication,<br/>AuthService, real-time handlers,<br/>createApp(deps); 60 s sweep timer"]
     subgraph WEB["Web layer: src/web (app.js, http, realtime)"]
       mw["Middleware pipeline 1-6<br/>route() passes ApplicationError<br/>6 error mapper: one table, DomainError<br/>+ ApplicationError codes (bodies unchanged);<br/>sets saveConflict"]
       routes["Route handlers: input-format checks,<br/>one call (use case or AuthService),<br/>return the output; no repository"]
-      rth["Real-time handlers<br/>handshake, edit relay (no load)<br/>join: U14, errors mapped to acks<br/>sweep: sessions, then U15"]
+      rth["Real-time handlers<br/>handshake, join (U14), sync (U16), update (U17)<br/>(edit right stored at join, size caps)<br/>persist loop (collab-loop.js): staggered 1 s tick<br/>per open document, 60 s idle release, dirty-bytes cap,<br/>flush on SIGTERM; sweep: sessions, then U15"]
     end
     subgraph APL["Application layer: src/application (imports application, domain, node:crypto only)"]
-      uc["Use cases U1-U15 (index.js: createApplication)<br/>documents, sharing, revisions, realtime<br/>plain input; load, ask the domain, save,<br/>pull events after the write resolved"]
+      uc["Use cases U1-U15 (index.js: createApplication)<br/>+ U16 Sync, U17 ApplyUpdate, U18 Persist, U19 Release<br/>(collab.js: open, flush, replace, compaction)<br/>U4 PUT and U13 restore: flush, then replace<br/>in one write<br/>plain input; load, ask the domain, save,<br/>pull events after the write resolved"]
       map["mappers.js<br/>6 response DTOs"]
       disp["dispatcher.js<br/>event to effect: saved broadcast,<br/>disconnectFromDoc; a failed effect<br/>logged, counted kind unhandled"]
       aerr["errors.js<br/>ApplicationError: not_found,<br/>revision_not_found, conflict"]
     end
     subgraph DOM["Domain layer: src/domain (no imports outside, no globals)"]
-      dagg["Document aggregate (root)<br/>title, content, version, owner,<br/>grants (max 50), revision summary<br/>can(), save, share, unshare, leave,<br/>restore, delete, toRecord"]
+      dagg["Document aggregate (root)<br/>title, content, version, owner,<br/>grants (max 50), revision summary<br/>can(), save, share, unshare, leave,<br/>restore, delete, toRecord<br/>+ persistLive (PL-3), MAX_CONTENT_BYTES 102,400"]
       ragg["Revision aggregate<br/>append-only, (document, number)"]
       dvo["Title, AccessLevel (value objects)<br/>7 domain events (pulled by use cases<br/>after the write resolved)<br/>DomainError (13 codes)"]
     end
     subgraph PORTS["Abstraction layer: src/infrastructure/ports (plain data)"]
-      repo["Document / Revision / Session / User<br/>repositories: load, saveContent,<br/>changeAccess, listForUser, levelsFor, ..."]
-      gw["RealtimeGateway<br/>+ disconnectFromDoc"]
+      repo["Document / Revision / Session / User<br/>repositories: load, saveContent (+ ydoc, generation),<br/>loadCollab, compact, changeAccess, listForUser, ..."]
+      gw["RealtimeGateway<br/>+ disconnectFromDoc<br/>+ clusterMemberCount, broadcastLocalToDoc,<br/>broadcastUpdateToDoc (binary)"]
+      collab["CollabEngine (collab.js)<br/>seed, open, close, sync, apply, snapshot,<br/>mergeStored, replaceText, openCount, openBytes"]
       idp["IdentityProvider"]
     end
     authsvc["src/infrastructure/auth-service.js<br/>AuthService: login state, callback<br/>(creates our session row), logout, me"]
     subgraph ADP["Adapters: src/infrastructure/adapters (the only library imports)"]
-      pga["postgres.js<br/>pg Pool, max 20 per replica<br/>one-statement save (CTE)<br/>grant changes: FOR UPDATE"]
+      pga["postgres.js<br/>pg Pool, max 20 per replica<br/>one-statement save (CTE), + ydoc,<br/>compare-and-set on version<br/>grant changes: FOR UPDATE"]
       sio["socketio.js<br/>rooms per document, document + user,<br/>and session; lower-case document ids"]
-      rfo["redis-fanout.js<br/>soft dependency"]
+      rfo["redis-fanout.js<br/>soft dependency<br/>+ carries binary updates (spike S1)"]
+      yja["yjs.js (new)<br/>merged Yjs doc per open document,<br/>update cap 262,144 B, text pre-check 102,400 B,<br/>merge, deterministic seed (by generation)<br/>the only file importing yjs"]
       wos["workos.js"]
-      pma["prometheus.js<br/>+ doc_save_conflicts_total{shared}<br/>+ db_pool_waiting"]
+      pma["prometheus.js<br/>+ doc_save_conflicts_total{shared}<br/>+ db_pool_waiting<br/>+ collab metrics (updates, persists, CAS retries,<br/>frozen, compaction, resync, rejected, bytes)"]
     end
   end
 
   subgraph DATA["Data layer"]
-    pg[("PostgreSQL 16<br/>documents + title CHECK, summary columns<br/>+ document_access, + revisions<br/>users, sessions")]
+    pg[("PostgreSQL 16<br/>documents + title CHECK, summary columns<br/>+ ydoc bytea (merged Yjs state), generation<br/>+ document_access, + revisions<br/>users, sessions")]
     redis[("Redis 7<br/>pub/sub only")]
   end
 
   subgraph OPS["Operations"]
-    schema["schema (one-shot)<br/>migrations 001-005<br/>005: title pre-check, backfill"]
+    schema["schema (one-shot)<br/>migrations 001-006<br/>005: title pre-check, backfill<br/>006: documents.ydoc, generation"]
     backup["backup<br/>hourly pg_dump, 24 hourly + 7 daily"]
     wipe["wipe-data.sh<br/>+ document_access, revisions"]
     dumps[/"BACKUP_DIR"/]
-    prom["Prometheus + alerts"]
+    prom["Prometheus + alerts<br/>(4 rules, + CollabPersistFailing)"]
     am["Alertmanager"]
     graf["Grafana"]
   end
@@ -96,7 +98,9 @@ flowchart TB
   workos -- "OAuth 2.0" --> google
   login -- "HTTP: /api/auth/*" --> nginx
   idx -- "HTTP + cookie: /api/docs" --> nginx
-  doc -- "HTTP + cookie: /api/docs/:id, access/me<br/>WebSocket: join, edit, saved (+ restored)" --> nginx
+  doc -- "HTTP + cookie: GET /api/docs/:id, auth/me, access/me<br/>WebSocket: join, sync, update (binary), saved (+ restored), reset" --> nginx
+  doc -- "loads once" --> bundle
+  doc -- "unsynced updates (local copy)" --> idb
   share -- "HTTP + cookie: /api/docs/:id/access" --> nginx
   hist -- "HTTP + cookie: /revisions, /restore" --> nginx
   nginx -- "HTTP, load-balanced" --> mw
@@ -108,9 +112,10 @@ flowchart TB
   mw -- "maps ApplicationError codes" --> aerr
   routes -- "one call, plain input" --> uc
   routes -- "auth routes" --> authsvc
-  rth -- "join: U14; sweep: U15" --> uc
+  rth -- "join: U14; sync: U16; update: U17;<br/>persist: U18; release: U19; sweep: U15" --> uc
   uc -- "load, ask, pull events" --> dagg
   uc -- "plain data" --> repo
+  uc -- "open, sync, apply, snapshot, mergeStored,<br/>replaceText, seed (bytes only)" --> collab
   uc --> map
   uc -- "events + write result" --> disp
   disp -- "saved, disconnectFromDoc" --> gw
@@ -125,6 +130,7 @@ flowchart TB
   rth -- "sessions: handshake, session sweep" --> repo
   repo -. "implemented by" .-> pga
   gw -. "implemented by" .-> sio
+  collab -. "implemented by" .-> yja
   idp -. "implemented by" .-> wos
   sio -- "Socket.IO adapter: rooms, disconnects" --> rfo
   mw -- "metrics" --> pma
@@ -156,24 +162,34 @@ flowchart TB
   classDef p3c5 fill:#d9f2ef,stroke:#000000,stroke-width:4px,stroke-dasharray:3 3,color:#000
   classDef p4c5 fill:#fde2e2,stroke:#000000,stroke-width:4px,stroke-dasharray:3 3,color:#000
   classDef ui fill:#fff5d6,stroke:#a36a00,stroke-width:3px,color:#000
+  classDef p2f fill:#fce4f3,stroke:#a0136b,stroke-width:4px,color:#000
+  classDef p0f fill:#e8f0fe,stroke:#a0136b,stroke-width:4px,stroke-dasharray:2 2,color:#000
+  classDef p1f fill:#e6f4ea,stroke:#a0136b,stroke-width:4px,stroke-dasharray:2 2,color:#000
+  classDef p3f fill:#d9f2ef,stroke:#a0136b,stroke-width:4px,stroke-dasharray:2 2,color:#000
+  classDef p4f fill:#fde2e2,stroke:#a0136b,stroke-width:4px,stroke-dasharray:2 2,color:#000
+  classDef p5f fill:#ffffff,stroke:#a0136b,stroke-width:4px,stroke-dasharray:2 2,color:#000
   class idx p0
   class login,redis,prom,am,graf,operator p2
   class workos,google p2e
   class backup,dumps p1
-  class wos,idp,rfo p3
   class css ui
-  class share,hist,dagg,ragg p4
-  class doc p0c
-  class nginx,pg,schema p1c
   class wipe p2ec
-  class repo,gw,pga,sio,pma p3c
-  class uc,map,disp,aerr,authsvc p5
-  class root,mw,routes,rth p3c5
   class dvo p4c5
+  class share,hist,ragg p4
+  class wos,idp p3
+  class map,disp,aerr,authsvc p5
+  class mw,routes p3c5
+  class nginx p1c
+  class bundle,idb,collab,yja p2f
+  class doc p0f
+  class pg,schema p1f
+  class repo,gw,pga,sio,pma,rfo,rth,root p3f
+  class dagg p4f
+  class uc p5f
 ```
 
 **Legend:**
-- Fill = the phase that built the component: blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, red Phase 4. Red dashed border on an earlier fill = changed in Phase 4 (the "+" line in the node).
+- Fill = the phase that built the component (2f: see below): blue Phase 0, green Phase 1, orange Phase 2 (2a-2d), purple 2e, teal Phase 3, red Phase 4. Red dashed border on an earlier fill = changed in Phase 4 (the "+" line in the node).
 - **Phase 5: white fill with a thick black border = new in Phase 5** (the application layer and AuthService). **Thick black dashed border on an earlier fill = changed in Phase 5** (`server.js`, the middleware pipeline and error mapper, the route handlers, the real-time handlers, the domain events now pulled).
 - Yellow = the UI look side task (2026-11-22): `public/app.css` (UI-D1, UI-D2). No arrows: every page links it.
 - Dotted arrows "implemented by" = an interface (`src/infrastructure/ports/`) and its production adapter (P3-D2). Solid arrows = calls or protocols.
@@ -184,6 +200,14 @@ flowchart TB
   - AuthService also creates our session row (P5-D5 amendment C1) and does the logout `disconnectSession`; two edges the target did not draw (to the session repository with `ping`, and to the gateway).
   - `route()` lets `ApplicationError` through (P5-D3 amendment B1); a failed effect is counted as kind `unhandled` (P5-D4 amendment).
   - The real-time handlers keep the session repository for the handshake and the session sweep (D1a), drawn with its label.
+- **Sub-phase 2f (2026-12-01 to 2026-12-03): pink fill with a thick magenta border = new in 2f** (the vendored editor bundle, the IndexedDB local copy, the `CollabEngine` port and the `yjs.js` adapter). **Thick magenta dashed border on an earlier fill = changed in 2f** (`doc.html`, `server.js`, the real-time handlers with the persist loop, the use cases, the Document aggregate, the repository and gateway ports, `postgres.js`, `socketio.js`, `redis-fanout.js`, `prometheus.js`, PostgreSQL, the schema job, Prometheus alerts).
+- **Differences from the approved 2f target (`phase2f-plan.md` section 9), all approved during the sub-phases:**
+  - **U19 ReleaseDocument** (idle release and compaction, P2-F3) and the **persist loop** (`src/web/realtime/collab-loop.js`, in the web layer, PL-1) are drawn inside the use-case and real-time-handler nodes; the loop calls U18 and U19, never the engine (the layering holds).
+  - The engine port has two more methods than the plan's list: `seed` (the deterministic seed by generation, needed for the rebuild and the compaction) and `openBytes` (the open-document memory budget); eviction rules live in the use cases and the loop, not in the adapter.
+  - The storage port gained `loadCollab` (no grants, no `ydoc` bytes when unchanged) and `compact` (a compare-and-set on version and generation); `documents.generation` is the lineage counter of P2-F3. The gateway gained `clusterMemberCount` (compaction runs only when nobody is connected anywhere), `broadcastLocalToDoc` and `broadcastUpdateToDoc`.
+  - The `edit` socket event no longer exists; the page sends `sync` and `update` and receives `update`, `saved` and `reset`.
+  - The bundle is built by `tools/editor-bundle` (its own package and lockfile), a one-off step outside the app and `npm test`.
+  - Limits as built: update cap 262,144 B, text 102,400 B, `mem_limit: 2560m` with a 2048 MB heap, 48 MiB open-document budget, 500 open documents, 64 MiB dirty-bytes cap, compaction over 256 KB at idle, freeze at 1 MiB (all in P2-F1 and P2-F3).
 - Not shown (as before): in-memory implementations, contract tests, test helpers and guards (`tests/`, never shipped); cross-cutting `src/infrastructure/errors.js`, `src/infrastructure/log.js`, `src/web/ids.js`; `scripts/init-schema.js`; the `/_replica` test paths; `tests/compose.test.yml`.
 
 ---
@@ -3364,6 +3388,71 @@ Quality-attribute ranking: Performance > Resilience > Scalability > Consistency 
   - Never: advantage: simplest; disadvantage: rules out a cheap improvement.
 - **Tradeoff:** dark mode this round.
 - **Revisit when:** a user asks for it, or a Phase 5 item touches the client.
+
+---
+
+## UI-D5. Home page redesign (UI-only side task, 2026-12-03)
+
+**Affects:** `public/index.html`, `public/app.css`, new `public/relative-date.js`, `design-standards.md` (section 8), UI-D3 (icons), `tests/unit/ui-home.test.js`. **Status:** DRAFT until the architect explains it back (the redesign itself was approved 2026-12-03).
+
+- **Choice:** the document list page becomes a card grid with a top bar, search and sort, skeleton, empty and no-result states (spec in `design-standards.md` section 8). Plain CSS on the existing `--color-*` tokens, plus three added tokens (`--color-primary-soft`, `--radius-lg`, `--page-wide`). Every new rule is scoped under `.home`, with font weights 400 and 500 only; the other four pages are untouched. Search and sort run in the browser on the list fetched once. The relative-date text lives in `public/relative-date.js`, a same-origin file that Node can also `require`. Icons are inline SVG (amends UI-D3: icons now allowed, decorative, `aria-hidden`, text labels kept). The header "New document" button is hidden while the list is empty, so one primary button shows at a time.
+- **Why:** a visual task that changes no route, API call, auth logic or data shape (C1-C15, the list shape, R1-R9 untouched). The logout handler is byte-identical (a test reads it). Reusing `--color-*` keeps the UI-D1 guard test valid; scoping under `.home` avoids changing the other pages' look.
+- **Considered:**
+  - **Reuse existing tokens, scope under `.home` (chosen):** advantage: no regression on other pages, guard test unchanged; disadvantage: two weight systems (400/500 here, 600 elsewhere) until the other pages follow.
+  - New token set from the spec (`--accent`, ...): advantage: matches the spec literally; disadvantage: two parallel token sets.
+  - Helper inline in the page: advantage: no new file; disadvantage: a test has to cut it out of the HTML text.
+  - **Helper in `public/relative-date.js` (chosen):** advantage: plain unit test; disadvantage: one more request (cached).
+- **Tradeoff:** a visual split between this page and the others until they are redesigned; client-side search sees only titles of the loaded list (no server search, no pagination).
+- **Revisit when:** the editor page is redesigned (the same rules apply; then consider moving all pages to the 400/500 weights), or a user has so many documents that one list fetch is too large (then paginate and search on the server).
+
+---
+
+## UI-D6. Editor page redesign (UI-only side task, 2026-12-03)
+
+**Affects:** `public/doc.html`, `public/app.css`, new `public/doc-menu.js`, `design-standards.md` (section 9), UI-D5 (same rules), `tests/unit/ui-doc.test.js`. **Status:** DRAFT until the architect explains it back (the redesign and the plan were approved 2026-12-03).
+
+- **Choice:** the editor page gets a sticky top bar (back link, logo and title, save status; History, Share as the one primary button, a "More actions" menu), a 720 px column with the title above a white editor card, a loading skeleton and an error state. Same rules as UI-D5: existing `--color-*` tokens, every new rule scoped under `.doc`, font weights 400 and 500 only, inline SVG icons (controls the script creates get CSS-mask icons), no new dependency. Share and History pages are not touched (a separate follow-up). Delete moves from the bar into the menu and runs the same `deleteDocument` handler and `confirm()`. Page-script changes are presentation hooks only: the Delete button goes to `#menu-list` (falls back to `#links`, which is what the frozen unit-test page has), `renderStatus` also sets `data-state`, the bar title is set with the title, `data-state` on `#page` marks ready / error, and the links get an `aria-label`. The menu behaviour lives in `public/doc-menu.js` (it also holds an item click for one frame so the menu is painted closed before the blocking `confirm()`). The editor bundle is unchanged (sha-pinned); the card overrides its box from `app.css`.
+- **Why:** a visual task: no route, API call, socket message, autosave timing, R1-R9 rule or banner meaning changes. The frozen test helper knows only a few ids, so every new hook is guarded and the Delete fallback keeps `ui-delete` and `ui-editor` valid without edits. A separate file keeps the menu code out of the page script that the tests execute.
+- **Considered:**
+  - **Hooks plus CSS under `.doc` (chosen):** advantages: tests unchanged, other pages untouched; disadvantage: the CSS overrides the bundle's theme by specificity.
+  - Change the bundle theme: advantage: no overrides; disadvantage: rebuilds a sha-pinned file and its checksum test.
+  - Menu logic inline in `doc.html`: advantage: one file; disadvantage: it would run inside the unit-test page and need fake-DOM support in a frozen helper.
+  - **Menu in `doc-menu.js` (chosen):** advantage: testable alone; disadvantage: one more request (cached).
+  - Skeleton until the first sync: advantage: covers the whole load; disadvantage: it could stay up if the bundle fails or editing stops. **Skeleton until the document fetch ends (chosen).**
+- **Tradeoff:** the editor page and the Share and History pages look different until the follow-up; the read-only look is now the card's muted background (the dashed border of the bundle theme is removed); the menu toggle is hidden for users who have no menu item (Editor and Viewer), and Duplicate is omitted because no such feature exists.
+- **Revisit when:** the Share and History pages are redesigned, a second menu item (for example Duplicate) exists, or the editor bundle theme is rebuilt for another reason (then move the card styling into it).
+
+---
+
+## UI-D7. Dark mode (UI-only side task, 2026-12-03)
+
+**Affects:** `public/app.css`, `design-standards.md` (section 10), UI-D4 (this is its "later"), `tests/unit/ui-standards.test.js` (one edit, allow-listed in `tests-frozen.test.js`), `tests/unit/ui-dark.test.js`. **Status:** DRAFT until the architect explains it back (the plan and the palette were approved 2026-12-03).
+
+- **Choice:** dark mode follows the system setting (`prefers-color-scheme: dark`), with no manual toggle. One `@media (prefers-color-scheme: dark)` block in `app.css` holds a second `:root` that overrides exactly the colour tokens, and the top-level `:root` declares `color-scheme: light dark`. No page, script, component rule or bundle file changes. The palette is in `design-standards.md` section 10. Contrast is a test: text 4.5:1, borders and focus rings 3:1, in both modes.
+- **Why:** UI-D2 made every colour a token, so dark mode is a token swap, as UI-D4 predicted. Everything the pages draw (cards, banners, menu, skeletons, icons that use `currentColor`) follows the tokens, and the sha-pinned editor bundle uses only tokens, so it follows too. The test change keeps the UI-D1 rule (colour literals only in `:root`) and makes it stricter about where a `:root` block may be.
+- **Considered:**
+  - **Dark block in `app.css` (chosen):** advantages: tokens side by side, no extra request, no cascade tricks; disadvantage: the frozen colour-literal test needed one approved edit (strip every allowed `:root` block, require at least two, and fail on a `:root` that is neither top-level nor inside the dark media query).
+  - A separate `dark.css` linked from every page: advantage: no frozen test edit; disadvantage: five page heads change, and the tokens are split in two files.
+  - `@import` of a dark file inside `app.css`: advantage: no page or test edit; disadvantage: an extra serial request, and the imported rules come before `app.css`'s own `:root`, so the dark file needs a specificity hack.
+  - A manual toggle (stored in the browser): advantage: the user chooses; disadvantage: JavaScript, storage and a flash on load; out of scope here.
+- **Tradeoff:** no manual toggle, so a user cannot pick dark in a light OS (or the reverse); the light and dark palettes must be kept in step by hand (a test checks the token sets match); `--color-border-strong` on the page background is 2.92:1 in light mode (pre-existing, not changed).
+- **Revisit when:** a user asks for a manual toggle, a new colour token is added, or the Share, History and login pages are redesigned (check them again in both modes).
+
+---
+
+## UI-D8. Sign-in page redesign (UI-only side task, 2026-12-03)
+
+**Affects:** `public/login.html` (markup only), `public/app.css`, `design-standards.md` (section 11), `tests/unit/ui-login.test.js`, `tests/unit/ui-doc.test.js` (its CSS slice ends at the new block). **Status:** DRAFT until the architect explains it back (the plan was approved 2026-12-03).
+
+- **Choice:** the sign-in page becomes one centred card (logo mark, "Welcome to CollabDocs", tagline, the error message, the two buttons with an "or" divider, and a three-row feature list). Same rules as UI-D5 and UI-D6: existing tokens only (so dark mode from UI-D7 works), every new rule under `.login` with weights 400 and 500, inline SVG icons, no new dependency. The inline page script stays byte-identical (pinned by sha256). Both links keep their ids, hrefs and `<a>` elements; `#message` keeps its id and role and moves above the buttons. No Google logo: the project has no official asset.
+- **Why:** a visual task: no auth logic, route, redirect or fetch changes. The only tests that read the page (`tests/api/ui-login.test.js`) run its script in a fake DOM and read the ids, so a pinned script plus unchanged ids keeps them valid. New `login-*` classes avoid changing `.page-narrow`, `.actions` and `.button`, which are shared rules.
+- **Considered:**
+  - **New `login-*` classes under `body.login` (chosen):** advantage: no shared rule changes, nothing to regress on other pages; disadvantage: the old rules become dead code for now.
+  - Restyle `.page-narrow` and `.actions` in place: advantage: no dead rules; disadvantage: a shared rule change that the other pages would have to be checked against.
+  - Feature row "Share a document with a link": advantage: the wording of the spec; disadvantage: untrue, because sharing is by email address with a level. **"Share a document with people you choose" (chosen).**
+  - A hand-drawn or font-based Google "G": advantage: a familiar look; disadvantage: it breaks Google's branding rules. **No icon (chosen).**
+- **Tradeoff:** the feature list is marketing text in the page that must be kept true by hand when features change; the card is 380 px (a plain value) while `--narrow-width` is 400 px.
+- **Revisit when:** the sign-in flow changes (for example more providers), or an official Google asset is added. **Cleanup follow-up (not done here):** the `.page-narrow` and `.actions` rules in `app.css` (and the old `.page-narrow #message` rule) are now unused. Remove them in a separate step after checking that no page uses them.
 
 ---
 

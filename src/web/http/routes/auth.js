@@ -5,8 +5,8 @@ const { readCookie, readToken, sha256 } = require('../middleware/session');
 // ----- WorkOS sign-in (P2-E1, C12, C13; the only login since 2e-3, P2-E13) -----
 // POST /api/auth/register and POST /api/auth/login do not exist (C11).
 // Phase 5 (P5-D1 (a3), P5-D5 amendment C1): each route makes one AuthService call
-// (src/infrastructure/auth-service.js), which holds the flow and its rules and creates OUR session. What
-// stays here is HTTP: the state cookie, the session cookie, the redirects, and res.locals for the login
+// (src/infrastructure/auth-service.js)ere is HTTP: the state cookie, th, which holds the flow and its rules and creates OUR session. What
+// stays he session cookie, the redirects, and res.locals for the login
 // metric (loginResult, and workosMs, the provider wait left out of NFR1, P2-E2).
 
 const stateCookie = 'wos_state';

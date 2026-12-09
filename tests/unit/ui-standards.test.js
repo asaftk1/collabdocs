@@ -33,10 +33,27 @@ test('no page has a colour literal in a <style> block or a style attribute', () 
 
 test('app.css has colour literals only inside :root', () => {
   const css = fs.readFileSync(path.join(publicDir, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const root = css.match(/:root\s*\{[^}]*\}/);
-  assert.ok(root, 'app.css has a :root block');
-  assert.match(root[0], colour, 'the tokens hold the colours');
-  assert.doesNotMatch(css.replace(root[0], ''), colour);
+  // UI-D7: tokens live in :root blocks only. Allowed: the top-level one, and the one inside @media (prefers-color-scheme: dark).
+  const blocks = [...css.matchAll(/:root\s*\{[^}]*\}/g)];
+  assert.ok(blocks.length >= 2, 'a light and a dark :root block');
+  const mediaAt = css.indexOf('@media (prefers-color-scheme: dark)');
+  let mediaEnd = -1;
+  if (mediaAt >= 0) {
+    let depth = 0;
+    for (let i = css.indexOf('{', mediaAt); i < css.length; i++) {
+      depth += css[i] === '{' ? 1 : css[i] === '}' ? -1 : 0;
+      if (depth === 0) { mediaEnd = i; break; }
+    }
+  }
+  const depthAt = (index) => [...css.slice(0, index)].reduce((d, c) => d + (c === '{' ? 1 : c === '}' ? -1 : 0), 0);
+  for (const b of blocks) {
+    const topLevel = depthAt(b.index) === 0;
+    const inDark = mediaAt >= 0 && b.index > mediaAt && b.index < mediaEnd && depthAt(b.index) === 1;
+    assert.ok(topLevel || inDark, 'a :root block outside the top level and the dark media query: ' + b[0].slice(0, 40));
+    assert.match(b[0], colour, 'the tokens hold the colours');
+  }
+  assert.equal(blocks.filter((b) => depthAt(b.index) === 0).length, 1, 'one top-level :root block');
+  assert.doesNotMatch(blocks.reduce((rest, b) => rest.replace(b[0], ''), css), colour);
 });
 
 test('every input, select and textarea in the markup has an accessible name', () => {

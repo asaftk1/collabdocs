@@ -15,7 +15,7 @@ The source column is copied from each ADR's "Source in the log" line, which is t
 | [0003](0003-postgresql-atomic-writes.md) | PostgreSQL as the one shared store, every write one atomic statement | D2, D3 (data side: the named volume), Item 8, P3-B; P0-2 as the option it replaced; the write statements of P4-D7b and P4-D5 5c. |
 | [0004](0004-workos-identity-own-opaque-session.md) | WorkOS proves identity; our own opaque session authorizes every request | P2-D2 (superseded, kept as history), P2-D2b, P2-E1, P2-E2, P2-E4, P2-E6, P2-E8, P2-E9, P2-E13, P2-S5 A1 (login rate limit), P2-S10 (no SDK); P2-E7, P2-E11, P2-E12 as the rejected user-import path. |
 | [0005](0005-socketio-redis-fanout-soft-dependency.md) | Socket.IO for live editing, Redis pub/sub fan-out as a soft dependency | P2-D3, P2-D3c, P2-S7 B1, B2, B5, B6, B10, B11; later changes from P4-D5 (edit right stored at join), P4-D7c (members, server-initiated disconnects), P5-D1 (U14, U15). |
-| [0006](0006-conflict-model-and-save-cadence.md) | Conflict model: version/409 detection, live deltas on a matching base, no merge | D2b, Item 1, Item 5, P0-5, P0-6, P2-D3b, P2-S3, P2-S7 B3, B4, B7, B8, B9, B13, P4-D4 4e, P4-D7c (R6b-R9 and their amendment). |
+| [0006](0006-conflict-model-and-save-cadence.md) | Conflict model: version/409 detection, live deltas on a matching base, no merge (live model superseded by P2-F1, 2f) | D2b, Item 1, Item 5, P0-5, P0-6, P2-D3b, P2-S3, P2-S7 B3, B4, B7, B8, B9, B13, P4-D4 4e, P4-D7c (R6b-R9 and their amendment). |
 | [0007](0007-observability-and-monitoring.md) | Observability: JSON logs with a request ID, health and metrics endpoints, self-hosted Prometheus, Alertmanager and Grafana | D5, Item 3, P2-D4, P2-S8 M1, M2, M5, P3-C (with its as-built note from P3-S1); the metrics added by P2-E2 (WorkOS call histogram), P4-D4 4e and P4-D7b (conflict counter, pool wait) and P5-D4 (kind `unhandled`). |
 | [0008](0008-layers-ports-adapters-composition-root.md) | Layers as folders, ports and adapters, one composition root, import rules checked by a test | P3-D1, P3-D2, P3-D3, P3-D5, P3-D6, SRC-D1, P4-D7a, P5-D5. |
 | [0009](0009-document-aggregate-and-permissions.md) | The Document aggregate and its permission model (Owner, Editor, Viewer) | P4-D1, P4-D2, P4-D3, P4-D5 (boundary, 5b, 5c, socket path), P4-D7b (plain-data port, list query, schema 005, pool), P4-D7c (routes, status order, error table). |
@@ -42,10 +42,10 @@ Decisions of Phases 0-5 and the side tasks that no ADR carries, each with the re
 | P2-E10 sub-phase 2e plan | Process; not carried into an ADR |
 | P2-S11, P2-S12 (wipe script), P2-S13 | Implementation findings and process; superseded / not carried into an ADR |
 | P3-S3 (paired edit-path measurement), P3-S4 | Implementation evidence; the paired-run method is cited in ADR 0013 |
-| UI-D1, UI-D2, UI-D3, UI-D4 | Styling with no architectural consequence; recorded in `design-standards.md` |
+| UI-D1, UI-D2, UI-D3, UI-D4, UI-D5, UI-D6, UI-D7, UI-D8 | Styling with no architectural consequence; recorded in `design-standards.md` |
 | DEL-1 Delete button placement | UI placement; the server rule (owner-only delete) is in ADR 0009 |
-| P2-F1 Yjs CRDT for concurrent editing (sub-phase 2f) | In progress: its ADR is written in 2f-6, together with the note that ADR 0006 (P2-D3b) is superseded |
-| P2-F3 persist-tick stagger and `ydoc` compaction (sub-phase 2f) | In progress: folded into the P2-F1 ADR in 2f-6 |
+| P2-F1 Yjs CRDT for concurrent editing (sub-phase 2f) | Built in 2f (2026-12-03). ADR 0006 carries the superseded note; a separate ADR for P2-F1 is not written yet (its Tradeoff and Revisit when are DRAFT, explain-back pending) |
+| P2-F3 persist-tick stagger and `ydoc` compaction (sub-phase 2f) | Built in 2f (2026-12-03); to be folded into the P2-F1 ADR when it is written (its Tradeoff and Revisit when are DRAFT, explain-back pending) |
 | P2-F2 test-freeze exception for 2f | A test-process decision, not architecture; recorded in the log |
 
 Partial inclusions (the decision is cited, only part of it is carried): P2-S5 (only the login rate limit, ADR 0004), P2-S7, P2-S8, P3-S1 (only the parts named in ADRs 0005 and 0007). These count as cited.

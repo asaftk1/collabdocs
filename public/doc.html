@@ -6,18 +6,47 @@
   <title>CollabDocs</title>
   <link rel="stylesheet" href="/app.css">
 </head>
-<body>
-  <main class="page">
-  <p class="topbar"><a href="/">&larr; All documents</a> <span id="links"></span> <span id="mode"></span> <span id="save-status" class="muted" role="status"></span></p>
-  <h1 id="title">Loading...</h1>
-  <div id="banners"></div>
-  <div id="editor" aria-busy="true"></div>
+<body class="doc">
+  <div id="page" class="doc-page">
+  <header class="doc-bar">
+    <div class="doc-bar-in">
+      <div class="doc-bar-left">
+        <a class="doc-back" href="/" aria-label="All documents"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>All documents</span></a>
+        <span class="doc-sep" aria-hidden="true"></span>
+        <span class="doc-logo" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
+        <span id="bar-title" class="doc-bar-title"></span>
+        <span id="save-status" class="muted" role="status"></span>
+        <span id="mode"></span>
+      </div>
+      <div class="doc-bar-right">
+        <span id="links"></span>
+        <div class="doc-menu">
+          <button type="button" id="menu-button" class="doc-icon-btn" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-list"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+          <div id="menu-list" role="menu" aria-label="More actions" hidden></div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main class="doc-main">
+    <div id="load-error" class="doc-error">
+      <h2>We couldn't open this document.</h2>
+      <p>Check the link, or go back to your list and try again.</p>
+      <a class="button" href="/">Back to all documents</a>
+    </div>
+    <h1 id="title">Loading...</h1>
+    <div id="banners"></div>
+    <div class="doc-card">
+      <div class="doc-skel" aria-hidden="true"><i class="doc-skel-title"></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div id="editor" aria-busy="true"></div>
+    </div>
   </main>
+  </div>
 
   <!-- Phase 2b: Socket.IO client, served by the app's Socket.IO server. -->
   <script src="/socket.io/socket.io.min.js"></script>
   <!-- 2f-5 (P2-F1 part b): the vendored editor bundle (CodeMirror 6, Yjs, IndexedDB persistence); built by tools/editor-bundle, checked by a sha256 test. -->
   <script src="/vendor/editor.bundle.js"></script>
+  <script src="/doc-menu.js"></script>
   <script>
     // 2f-5 (P2-F1): the page holds a Yjs document, kept in step with the server by `sync` and `update` messages. There is no
     // autosave PUT and no 409 flow: concurrent edits merge. The text is also kept in IndexedDB (a local copy, P2-F1 b2).
@@ -28,6 +57,11 @@
     const linksEl = document.getElementById('links');
     const modeEl = document.getElementById('mode');
     const saveStatusEl = document.getElementById('save-status');
+    // UI-D6: presentation hooks; each is undefined in the unit-test page, so every use is guarded.
+    const pageEl = document.getElementById('page');
+    const barTitleEl = document.getElementById('bar-title');
+    const menuListEl = document.getElementById('menu-list');
+    const setPageState = (state) => { if (pageEl) pageEl.setAttribute('data-state', state); };
     const CE = window.CollabEditor;               // the bundle; undefined when it failed to load
 
     // P2-F1 b3 / PL-6: how long "Saving..." may last while connected before the page says "Not saved". Decided by the architect.
@@ -149,6 +183,7 @@
       else if (needsSave) text = notSaved ? 'Not saved' : 'Saving...';
       else text = 'Saved';
       saveStatusEl.textContent = text;
+      saveStatusEl.setAttribute('data-state', text === 'Saved' ? 'saved' : /^Not saved|not kept/.test(text) ? 'error' : 'muted'); // style only
     }
 
     function armSaveTimer() {
@@ -277,10 +312,12 @@
       applyMode();
       if (linksEl) {
         linksEl.textContent = '';
+        if (menuListEl) menuListEl.textContent = '';
         const add = (href, text) => {
           const a = document.createElement('a');
           a.href = href;
           a.textContent = text;
+          a.setAttribute('aria-label', text); // the label is hidden on narrow screens
           linksEl.appendChild(a);
           linksEl.appendChild(document.createTextNode(' '));
         };
@@ -291,8 +328,9 @@
           button.type = 'button';
           button.id = 'delete';
           button.textContent = 'Delete document';
+          button.setAttribute('role', 'menuitem');
           button.addEventListener('click', deleteDocument);
-          linksEl.appendChild(button);
+          (menuListEl || linksEl).appendChild(button);
         }
       }
     }
@@ -545,6 +583,7 @@
         res = await fetch('/api/docs/' + id);
       } catch (err) {
         titleEl.textContent = 'Could not load document';
+        setPageState('error');
         return;
       }
       if (res.status === 401) {
@@ -553,14 +592,18 @@
       }
       if (res.status === 404 || res.status === 400) {
         titleEl.textContent = 'Document not found';
+        setPageState('error');
         return;
       }
       if (!res.ok) {
         titleEl.textContent = 'Could not load document (' + res.status + ')';
+        setPageState('error');
         return;
       }
       const doc = await res.json();
       titleEl.textContent = doc.title;
+      if (barTitleEl) barTitleEl.textContent = doc.title;
+      setPageState('ready');
       document.title = doc.title + ' - CollabDocs';
       if (!CE) {
         showBanner('bundle', 'The editor could not be loaded.', [['Reload', () => { leaving = true; location.reload(); }]]);

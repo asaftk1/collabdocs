@@ -58,6 +58,7 @@ const modified = {
   'tests/unit/realtime-phase4.test.js': { reason: 'the edit relay test is replaced (P2-F2)', minTests: 6 },
   'tests/unit/ui-save-status.test.js': { reason: 'replaced by the save-status rule of PL-6 (P2-F2)', minTests: 0, mayDelete: true },
   'tests/unit/ui-delete.test.js': { reason: 're-expressed on the new harness, same claims (P2-F2)' },
+  'tests/unit/ui-standards.test.js': { reason: 'UI-D7 (dark mode): the colour-token check accepts the one :root block inside the dark media query (UI side task, approved by the architect)' },
   'tests/stack/auth.test.js': { reason: 'relays update events instead of edit with the database down (P2-F2)' },
   'tests/stack/co-edit-two-users.test.js': { reason: 'rewritten: persists bump version, the live-typing assertions change (P2-F2)' },
   'tests/stack/realtime-redis-degraded.test.js': { reason: 'event names; adds the sync repair after Redis returns (P2-F2)' },
